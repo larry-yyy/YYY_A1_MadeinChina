@@ -1,14 +1,38 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+"""
+PDF 英文标签添加工具
+
+新增功能：
+    - 字体实时预览（tkinter 映射）
+    - 坐标单位切换（点/百分比/毫米/厘米）
+    - 实时显示当前坐标对应的百分比值
+    - 后缀配置持久化（config.json）
+
+依赖库：
+    - PyPDF2 (>=3.0.0)
+    - reportlab (>=3.6.0)
+    - tkinter (标准库)
+"""
+
 import os
+import json
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from PyPDF2 import PdfReader, PdfWriter, errors as pdf_errors
 from reportlab.pdfgen import canvas
 from io import BytesIO
 
+# 配置文件路径（程序目录下的 config.json）
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+CONFIG_FILE = os.path.join(SCRIPT_DIR, "config.json")
+
+
 class PDFLabelApp:
     def __init__(self, root):
         self.root = root
-        root.title("PDF 英文标签添加工具")
+        root.title("PDF 英文文字添加工具")
         root.resizable(False, False)
 
         # 变量
@@ -16,21 +40,48 @@ class PDFLabelApp:
         self.output_path = tk.StringVar()
         self.text_content = tk.StringVar(value="Made in China")
         self.font_size = tk.IntVar(value=8)
-        self.x_pos = tk.IntVar(value=17)
-        self.y_pos = tk.IntVar(value=10)
-        self.suffix_var = tk.StringVar(value="_1")          # 默认后缀
-        self.font_var = tk.StringVar(value="Helvetica")     # 默认字体
+        self.x_pos = tk.DoubleVar(value=17.0)      # 改为 DoubleVar 支持小数
+        self.y_pos = tk.DoubleVar(value=10.0)
+        self.suffix_var = tk.StringVar(value="_1")
+        self.font_var = tk.StringVar(value="Helvetica")
+        self.unit_var = tk.StringVar(value="点")    # 单位
+
+        # 页面尺寸（从输入 PDF 读取）
+        self.page_width = None
+        self.page_height = None
+
+        # 加载后缀配置
+        self.load_suffix_config()
+        self.suffix_var.trace_add('write', self.save_suffix_config)
 
         self.create_widgets()
 
+    def load_suffix_config(self):
+        """从程序目录下的 config.json 读取后缀"""
+        try:
+            if os.path.exists(CONFIG_FILE):
+                with open(CONFIG_FILE, 'r', encoding='utf-8') as f:
+                    config = json.load(f)
+                    if 'suffix' in config:
+                        self.suffix_var.set(config['suffix'])
+        except Exception:
+            pass
+
+    def save_suffix_config(self, *args):
+        """将当前后缀写入 config.json"""
+        try:
+            with open(CONFIG_FILE, 'w', encoding='utf-8') as f:
+                json.dump({'suffix': self.suffix_var.get()}, f)
+        except Exception:
+            pass
+
     def create_widgets(self):
-        # 行索引
         row = 0
 
-        # 输入文件
-        ttk.Label(self.root, text="输入 PDF：").grid(row=row, column=0, padx=10, pady=5, sticky="e")
-        ttk.Entry(self.root, textvariable=self.input_path, width=40).grid(row=row, column=1, padx=5, pady=5)
-        ttk.Button(self.root, text="浏览...", command=self.browse_input).grid(row=row, column=2, padx=5, pady=5)
+        # 输入文件（上边距加大）
+        ttk.Label(self.root, text="输入 PDF：").grid(row=row, column=0, padx=10, pady=(15,5), sticky="e")
+        ttk.Entry(self.root, textvariable=self.input_path, width=40).grid(row=row, column=1, padx=5, pady=(15,5))
+        ttk.Button(self.root, text="浏览...", command=self.browse_input).grid(row=row, column=2, padx=5, pady=(15,5))
         row += 1
 
         # 输出文件
@@ -54,29 +105,54 @@ class PDFLabelApp:
         ttk.Spinbox(self.root, from_=6, to=72, textvariable=self.font_size, width=5).grid(row=row, column=1, padx=5, pady=5, sticky="w")
         row += 1
 
-        # 字体选择
+        # 字体选择 + 预览
         ttk.Label(self.root, text="字体：").grid(row=row, column=0, padx=10, pady=5, sticky="e")
         font_options = [
             "Helvetica", "Times-Roman", "Courier", "Arial",
             "Verdana", "Times-Bold", "Helvetica-Bold", "Courier-Bold"
         ]
-        ttk.Combobox(self.root, textvariable=self.font_var, values=font_options, width=15, state="readonly").grid(
-            row=row, column=1, padx=5, pady=5, sticky="w"
-        )
+        self.font_combo = ttk.Combobox(self.root, textvariable=self.font_var,
+                                       values=font_options, width=15, state="readonly")
+        self.font_combo.grid(row=row, column=1, padx=5, pady=5, sticky="w")
+
+        # 预览标签
+        self.preview_label = ttk.Label(self.root, text="Aa", font=("Helvetica", 12))
+        self.preview_label.grid(row=row, column=2, padx=5, pady=5, sticky="w")
+        # 绑定字体变化事件
+        self.font_var.trace_add('write', self.update_preview_font)
         row += 1
 
-        # 坐标框架（包含两行：输入框 + 说明）
+        # 坐标框架（包含两行：输入框 + 单位 + 辅助提示）
         frame_coord = ttk.Frame(self.root)
         frame_coord.grid(row=row, column=0, columnspan=3, padx=10, pady=5)
-        # 第一行：X、Y 输入
-        ttk.Label(frame_coord, text="X 坐标（点）：").grid(row=0, column=0, padx=5, pady=2, sticky="w")
-        ttk.Spinbox(frame_coord, from_=0, to=500, textvariable=self.x_pos, width=6).grid(row=0, column=1, padx=5, pady=2, sticky="w")
-        ttk.Label(frame_coord, text="Y 坐标（点）：").grid(row=0, column=2, padx=10, pady=2, sticky="w")
-        ttk.Spinbox(frame_coord, from_=0, to=500, textvariable=self.y_pos, width=6).grid(row=0, column=3, padx=5, pady=2, sticky="w")
+
+        # 第一行：X、Y 输入 + 单位下拉框
+        ttk.Label(frame_coord, text="X 坐标：").grid(row=0, column=0, padx=5, pady=2, sticky="w")
+        self.x_entry = ttk.Entry(frame_coord, textvariable=self.x_pos, width=8)
+        self.x_entry.grid(row=0, column=1, padx=5, pady=2, sticky="w")
+
+        ttk.Label(frame_coord, text="Y 坐标：").grid(row=0, column=2, padx=10, pady=2, sticky="w")
+        self.y_entry = ttk.Entry(frame_coord, textvariable=self.y_pos, width=8)
+        self.y_entry.grid(row=0, column=3, padx=5, pady=2, sticky="w")
+
+        # 单位下拉框
+        unit_options = ["点", "百分比", "毫米", "厘米"]
+        ttk.Combobox(frame_coord, textvariable=self.unit_var, values=unit_options,
+                     width=6, state="readonly").grid(row=0, column=4, padx=10, pady=2, sticky="w")
+
+        # 绑定输入变化，更新辅助提示
+        self.x_pos.trace_add('write', self.update_coord_hint)
+        self.y_pos.trace_add('write', self.update_coord_hint)
+        self.unit_var.trace_add('write', self.update_coord_hint)
+
         # 第二行：原点说明
-        ttk.Label(frame_coord, text="（原点在左下角，72 点 = 1 英寸，约 2.54 厘米）",
-                  foreground="gray", font=("Arial", 8)).grid(row=1, column=0, columnspan=4,
-                                                              padx=5, pady=(5, 0), sticky="w")
+        ttk.Label(frame_coord, text="（原点在左下角，72 点 = 1 英寸）",
+                  foreground="gray", font=("Arial", 8)).grid(row=1, column=0, columnspan=5,
+                                                              padx=5, pady=(2, 0), sticky="w")
+
+        # 第三行：辅助提示（百分比值）
+        self.hint_label = ttk.Label(frame_coord, text="请先选择输入 PDF", foreground="blue", font=("Arial", 8))
+        self.hint_label.grid(row=2, column=0, columnspan=5, padx=5, pady=(2, 0), sticky="w")
         row += 1
 
         # 操作按钮
@@ -86,6 +162,17 @@ class PDFLabelApp:
         # 状态栏
         self.status_label = ttk.Label(self.root, text="请选择输入文件", foreground="gray")
         self.status_label.grid(row=row, column=0, columnspan=3)
+
+    def update_preview_font(self, *args):
+        """更新预览标签的字体"""
+        font_name = self.font_var.get()
+        # 使用 tkinter 的 Font 来设置预览，如果字体不存在则回退
+        try:
+            # 直接尝试设置字体，tkinter 会自动映射
+            self.preview_label.config(font=(font_name, 12))
+        except:
+            # 如果出错，使用系统默认
+            self.preview_label.config(font=("Arial", 12))
 
     def browse_input(self):
         file_path = filedialog.askopenfilename(
@@ -103,6 +190,21 @@ class PDFLabelApp:
                 self.output_path.set(base + ".pdf")
             self.status_label.config(text="已选择输入文件", foreground="green")
 
+            # 读取第一页尺寸，用于单位换算和提示
+            try:
+                with open(file_path, "rb") as f:
+                    reader = PdfReader(f)
+                    first_page = reader.pages[0]
+                    self.page_width = float(first_page.mediabox.width)
+                    self.page_height = float(first_page.mediabox.height)
+                self.update_coord_hint()
+                self.status_label.config(text="已读取页面尺寸", foreground="green")
+            except Exception as e:
+                self.page_width = None
+                self.page_height = None
+                self.hint_label.config(text="无法读取页面尺寸，请检查PDF文件", foreground="red")
+                self.status_label.config(text="读取失败", foreground="red")
+
     def browse_output(self):
         file_path = filedialog.asksaveasfilename(
             title="保存 PDF 为",
@@ -112,6 +214,49 @@ class PDFLabelApp:
         if file_path:
             self.output_path.set(file_path)
             self.status_label.config(text="已指定输出路径", foreground="green")
+
+    def update_coord_hint(self, *args):
+        """更新辅助提示：显示当前坐标对应的百分比值"""
+        if self.page_width is None or self.page_height is None:
+            self.hint_label.config(text="请先选择输入 PDF 以获取页面尺寸", foreground="blue")
+            return
+
+        try:
+            x_val = self.x_pos.get()
+            y_val = self.y_pos.get()
+        except:
+            self.hint_label.config(text="坐标值无效", foreground="red")
+            return
+
+        # 根据当前单位将输入值转换为点
+        unit = self.unit_var.get()
+        x_pt, y_pt = self.convert_to_points(x_val, y_val, unit)
+
+        # 计算百分比
+        x_percent = (x_pt / self.page_width) * 100 if self.page_width else 0
+        y_percent = (y_pt / self.page_height) * 100 if self.page_height else 0
+
+        self.hint_label.config(
+            text=f"X: {x_pt:.1f} pt ({x_percent:.1f}%)   Y: {y_pt:.1f} pt ({y_percent:.1f}%)",
+            foreground="blue"
+        )
+
+    def convert_to_points(self, x_val, y_val, unit):
+        """将用户输入值按单位转换为点"""
+        if unit == "点":
+            return x_val, y_val
+        elif unit == "百分比":
+            if self.page_width is None or self.page_height is None:
+                return x_val, y_val  # 回退
+            return x_val / 100 * self.page_width, y_val / 100 * self.page_height
+        elif unit == "毫米":
+            # 1 英寸 = 25.4 mm, 1 英寸 = 72 pt
+            return x_val * 72 / 25.4, y_val * 72 / 25.4
+        elif unit == "厘米":
+            # 1 英寸 = 2.54 cm
+            return x_val * 72 / 2.54, y_val * 72 / 2.54
+        else:
+            return x_val, y_val
 
     def process_pdf(self):
         input_file = self.input_path.get().strip()
@@ -145,9 +290,15 @@ class PDFLabelApp:
             self.status_label.config(text="正在处理，请稍候...", foreground="blue")
             self.root.update()
 
+            # 获取当前坐标值并转换为点
+            x_val = self.x_pos.get()
+            y_val = self.y_pos.get()
+            unit = self.unit_var.get()
+            x_pt, y_pt = self.convert_to_points(x_val, y_val, unit)
+
             self.add_text_to_pdf(
                 input_file, output_file, text,
-                self.x_pos.get(), self.y_pos.get(),
+                x_pt, y_pt,
                 self.font_size.get(), self.font_var.get()
             )
 
@@ -194,7 +345,7 @@ class PDFLabelApp:
 
 
 if __name__ == "__main__":
-    # 启用 Windows 高 DPI 支持（使界面自动缩放）
+    # 启用 Windows 高 DPI 支持
     try:
         import ctypes
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
@@ -207,15 +358,14 @@ if __name__ == "__main__":
     app = PDFLabelApp(root)
 
     # 获取系统 DPI 并设置 tkinter 缩放因子
-    dpi = root.winfo_fpixels('1i')          # 每英寸像素数
-    scale = dpi / 96.0                      # 相对于标准 96 DPI 的缩放
-    root.tk.call('tk', 'scaling', scale)    # 应用缩放
+    dpi = root.winfo_fpixels('1i')
+    scale = dpi / 96.0
+    root.tk.call('tk', 'scaling', scale)
 
-    # 计算窗口逻辑尺寸（物理尺寸 / 缩放因子），使窗口在不同 DPI 下物理大小保持一致
-    win_w_logical = 620
-    win_h_logical = 420
+    # 窗口尺寸（适当增大高度）
+    win_w_logical = 520
+    win_h_logical = 400
 
-    # 获取屏幕物理尺寸，转换为逻辑尺寸用于居中
     screen_w_physical = root.winfo_screenwidth()
     screen_h_physical = root.winfo_screenheight()
     screen_w_logical = screen_w_physical / scale
