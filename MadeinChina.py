@@ -2,20 +2,47 @@
 # -*- coding: utf-8 -*-
 
 """
-PDF 英文标签添加工具（v1.1）
+PDF 英文标签添加工具
+====================
 
-更新内容：
-    - 后缀修改后自动更新输出路径
-    - 预览字体统一为18号，清晰可见
-    - 显示页面具体尺寸
-    - 界面整体右移，左边距增大
+【为什么做这个工具】
+处理出口美国（如沃尔玛）商品时，外箱或产品标签需要清晰标注 "Made in China"。
+以前用 Word 截图+文本框的方式，位置不统一、清晰度差、多页处理麻烦。
+本工具直接操作 PDF，在每一页固定位置叠加文字，规范且高效。
 
-依赖库：
-    - PyPDF2 (>=3.0.0)
-    - reportlab (>=3.6.0)
-    - tkinter (标准库)
+【主要功能】
+- 为单个或多个 PDF 的每一页添加英文/数字文本（默认 "Made in China"）
+- 自定义文字内容、字体（Helvetica、Times-Roman 等）、字号（6~72）
+- 坐标可调，原点在页面左下角，支持四种单位：点、百分比、毫米、厘米
+- 预览第一页效果，确认后再批量生成
+- 批量处理时自动按原文件名 + 自定义后缀（如 "_1"）保存到指定目录
+- 参数自动保存，下次启动无需重新设置
+
+【使用步骤】
+1. 点击“浏览...”添加 PDF 文件（支持多选）
+2. 设置输出路径：
+   - 单文件：点击“另存为...”指定输出文件
+   - 多文件：点击“选择目录...”指定输出文件夹，程序自动生成带后缀的文件
+3. 调整文字内容和样式，以及 X/Y 坐标（单位可选）
+4. （可选）点击“预览第一页”检查位置
+5. 点击“添加文字并生成 PDF”执行处理
+
+【运行依赖】
+- Python 3.6+
+- PyPDF2、reportlab（安装：pip install PyPDF2 reportlab）
+- tkinter（一般 Python 自带）
+
+【注意事项】
+- 退格键和删除键可以删除已载入文件
+- 坐标系原点在左下角，Y 向上为正
+- 本工具使用标准 PDF 字体，仅支持英文/数字（如需中文，需更换中文字体并嵌入）
+- 建议先预览确认位置，避免文字超出页面
+
+【作者】 羊羊羊
+【创建】 2026-07-13
+【版本】 1.2
+【许可】 MIT License
 """
-
 import os
 import json
 import tkinter as tk
@@ -23,8 +50,10 @@ from tkinter import filedialog, messagebox, ttk
 from PyPDF2 import PdfReader, PdfWriter, errors as pdf_errors
 from reportlab.pdfgen import canvas
 from io import BytesIO
+import tempfile
+import webbrowser
 
-# 配置文件路径（程序目录下的 config.json）
+# 配置文件路径
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_FILE = os.path.join(SCRIPT_DIR, "config.json")
 
@@ -32,12 +61,12 @@ CONFIG_FILE = os.path.join(SCRIPT_DIR, "config.json")
 class PDFLabelApp:
     def __init__(self, root):
         self.root = root
-        root.title("PDF 英文文字添加工具")
+        root.title("PDF 英文标签添加工具")
         root.resizable(False, False)
 
         # 变量
-        self.input_path = tk.StringVar()
-        self.output_path = tk.StringVar()
+        self.selected_files = []          # 存储选中的文件路径列表
+        self.output_dir = None            # 多文件时的输出目录
         self.text_content = tk.StringVar(value="Made in China")
         self.font_size = tk.IntVar(value=8)
         self.x_pos = tk.DoubleVar(value=17.0)
@@ -50,213 +79,306 @@ class PDFLabelApp:
         self.page_width = None
         self.page_height = None
 
-        # 加载后缀配置
-        self.load_suffix_config()
-        self.suffix_var.trace_add('write', self.on_suffix_changed)  # 绑定后缀变化
+        # 加载配置
+        self.load_config()
 
         self.create_widgets()
 
-    def load_suffix_config(self):
-        """从程序目录下的 config.json 读取后缀"""
+    # ---------- 配置持久化 ----------
+    def load_config(self):
         try:
             if os.path.exists(CONFIG_FILE):
                 with open(CONFIG_FILE, 'r', encoding='utf-8') as f:
                     config = json.load(f)
-                    if 'suffix' in config:
-                        self.suffix_var.set(config['suffix'])
+                    self.text_content.set(config.get("text", "Made in China"))
+                    self.font_size.set(config.get("font_size", 8))
+                    self.x_pos.set(config.get("x", 17.0))
+                    self.y_pos.set(config.get("y", 10.0))
+                    self.suffix_var.set(config.get("suffix", "_1"))
+                    self.font_var.set(config.get("font", "Helvetica"))
+                    self.unit_var.set(config.get("unit", "点"))
         except Exception:
             pass
 
-    def save_suffix_config(self, *args):
-        """将当前后缀写入 config.json"""
+    def save_config(self, *args):
         try:
+            config = {
+                "text": self.text_content.get(),
+                "font_size": self.font_size.get(),
+                "x": self.x_pos.get(),
+                "y": self.y_pos.get(),
+                "suffix": self.suffix_var.get(),
+                "font": self.font_var.get(),
+                "unit": self.unit_var.get(),
+            }
             with open(CONFIG_FILE, 'w', encoding='utf-8') as f:
-                json.dump({'suffix': self.suffix_var.get()}, f)
+                json.dump(config, f, indent=2)
         except Exception:
             pass
 
-    def on_suffix_changed(self, *args):
-        """后缀改变时自动更新输出路径"""
-        input_file = self.input_path.get().strip()
-        if input_file and os.path.exists(input_file):
-            base, ext = os.path.splitext(input_file)
-            suffix = self.suffix_var.get().strip()
-            if suffix:
-                self.output_path.set(base + suffix + ".pdf")
-            else:
-                self.output_path.set(base + ".pdf")
-
+    # ---------- 界面构建 ----------
     def create_widgets(self):
-        # 增大左边距，使整体右移
-        padx_left = 18
-        padx_right = 5
+        padx_left = 20
+        padx_right = 20
         pady_default = 5
         pady_top = 15
 
-        row = 0
+        # ==================== 文件区域 ====================
+        file_frame = ttk.LabelFrame(self.root, text="输入输出设置", padding=(5, 5, 5, 5))
+        file_frame.grid(row=0, column=0, columnspan=3, padx=(padx_left, padx_right), pady=(pady_top, pady_default), sticky="we")
 
-        # 输入文件
-        ttk.Label(self.root, text="输入 PDF：").grid(row=row, column=0, padx=(padx_left, padx_right), pady=(pady_top, pady_default), sticky="e")
-        ttk.Entry(self.root, textvariable=self.input_path, width=40).grid(row=row, column=1, padx=5, pady=(pady_top, pady_default))
-        ttk.Button(self.root, text="浏览...", command=self.browse_input).grid(row=row, column=2, padx=5, pady=(pady_top, pady_default))
-        row += 1
+        # 列配置：左侧两列固定，右侧两列可伸缩（让右侧内容填充）
+        file_frame.columnconfigure(0, weight=0)   # 左侧标签列
+        file_frame.columnconfigure(1, weight=0)   # 左侧控件列
+        file_frame.columnconfigure(2, weight=1)   # 右侧区域第一列
+        file_frame.columnconfigure(3, weight=1)   # 右侧区域第二列（跨列时均匀分配）
 
-        # 输出文件
-        ttk.Label(self.root, text="输出 PDF：").grid(row=row, column=0, padx=(padx_left, padx_right), pady=pady_default, sticky="e")
-        ttk.Entry(self.root, textvariable=self.output_path, width=40).grid(row=row, column=1, padx=5, pady=pady_default)
-        ttk.Button(self.root, text="另存为...", command=self.browse_output).grid(row=row, column=2, padx=5, pady=pady_default)
-        row += 1
+        f_row = 0
 
-        # 默认后缀
-        ttk.Label(self.root, text="默认后缀：").grid(row=row, column=0, padx=(padx_left, padx_right), pady=pady_default, sticky="e")
-        ttk.Entry(self.root, textvariable=self.suffix_var, width=10).grid(row=row, column=1, padx=5, pady=pady_default, sticky="w")
-        row += 1
+        # ========== 第1行：载入PDF + 按钮（左），文件列表框（右，跨两列） ==========
+        ttk.Label(file_frame, text="载入 PDF：").grid(row=f_row, column=0, padx=(5,0), pady=2, sticky="W")
+        ttk.Button(file_frame,text="浏览...", width=8,command=self.browse_files).grid(row=f_row, column=1, padx=(0,5), pady=2, sticky="W")
 
-        # 文字内容
-        ttk.Label(self.root, text="文字内容：").grid(row=row, column=0, padx=(padx_left, padx_right), pady=pady_default, sticky="e")
-        ttk.Entry(self.root, textvariable=self.text_content, width=30).grid(row=row, column=1, padx=5, pady=pady_default, sticky="w")
-        row += 1
+        frame_list = ttk.Frame(file_frame)
+        frame_list.grid(row=f_row, column=2, columnspan=2, padx=5, pady=2, sticky="we")
+        self.listbox = tk.Listbox(frame_list, width=40, height=3, selectmode=tk.EXTENDED)
+        self.listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)  # 填充整个框架
+        scrollbar = ttk.Scrollbar(frame_list, orient=tk.VERTICAL, command=self.listbox.yview)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        self.listbox.config(yscrollcommand=scrollbar.set)
+        self.listbox.bind("<Delete>", self.remove_selected)
+        self.listbox.bind("<BackSpace>", self.remove_selected)
+        f_row += 1
 
-        # 字号
-        ttk.Label(self.root, text="字号：").grid(row=row, column=0, padx=(padx_left, padx_right), pady=pady_default, sticky="e")
-        ttk.Spinbox(self.root, from_=6, to=72, textvariable=self.font_size, width=5).grid(row=row, column=1, padx=5, pady=pady_default, sticky="w")
-        row += 1
+        # ========== 第2行：输出后缀（左），输出路径+按钮（右，跨两列） ==========
+        ttk.Label(file_frame, text="输出文件后缀：").grid(row=f_row, column=0, padx=5, pady=10, sticky="E")  # 右对齐，靠近输入框
+        suffix_entry = ttk.Entry(file_frame, textvariable=self.suffix_var, width=8)
+        suffix_entry.grid(row=f_row, column=1, padx=5, pady=10, sticky="W")
+        self.suffix_var.trace_add('write', self.save_config)
 
-        # 字体选择 + 预览
-        ttk.Label(self.root, text="字体：").grid(row=row, column=0, padx=(padx_left, padx_right), pady=pady_default, sticky="e")
+        # 右侧框架：包含标签、输入框、两个叠放的按钮
+        right_frame = ttk.Frame(file_frame)
+        right_frame.grid(row=f_row, column=2, columnspan=2, padx=5, pady=10, sticky="we")
+        ttk.Label(right_frame, text="输出路径：").pack(side=tk.LEFT, padx=(0,5))
+        self.output_entry = ttk.Entry(right_frame, width=30)
+        self.output_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0,5))  # 填充剩余宽度
+        # 两个按钮叠放，默认显示“另存为”
+        self.output_btn = ttk.Button(right_frame, text="另存为...", command=self.browse_output)
+        self.output_btn.pack(side=tk.LEFT)
+        self.dir_btn = ttk.Button(right_frame, text="选择目录...", command=self.browse_output_dir)
+        self.dir_btn.pack(side=tk.LEFT)
+        self.dir_btn.pack_forget()  # 默认隐藏
+        f_row += 1
+
+        # ==================== 文字设置区域 ====================
+        text_frame = ttk.LabelFrame(self.root, text="文本内容设置", padding=(5, 5, 5, 5))
+        text_frame.grid(row=1, column=0, columnspan=3, padx=(padx_left, padx_right), pady=pady_default, sticky="we")
+        # 文字内容、字号、字体在同一行，居中
+        # 使用一个内部Frame方便居中
+        inner_text = ttk.Frame(text_frame)
+        inner_text.grid(row=0, column=0, padx=5, pady=5)
+
+        ttk.Label(inner_text, text="内容：").grid(row=0, column=0, padx=0, pady=2, sticky="e")
+        content_entry = ttk.Entry(inner_text, textvariable=self.text_content, width=15)  # 缩小宽度
+        content_entry.grid(row=0, column=1, padx=(0,5), pady=2, sticky="w")
+        self.text_content.trace_add('write', self.save_config)
+
+
+        ttk.Label(inner_text, text="字体：").grid(row=0, column=2, padx=(15,0), pady=2, sticky="e")
         font_options = [
             "Helvetica", "Times-Roman", "Courier", "Arial",
             "Verdana", "Times-Bold", "Helvetica-Bold", "Courier-Bold"
         ]
-        self.font_combo = ttk.Combobox(self.root, textvariable=self.font_var,
-                                       values=font_options, width=15, state="readonly")
-        self.font_combo.grid(row=row, column=1, padx=5, pady=pady_default, sticky="w")
+        ttk.Combobox(inner_text, textvariable=self.font_var, values=font_options,
+                        width=12, state="readonly").grid(row=0, column=3, padx=(0,5), pady=2, sticky="w")
+        self.font_var.trace_add('write', self.save_config)
 
-        # 预览标签，字号设为18，统一视觉大小
-        self.preview_label = ttk.Label(self.root, text="Aa", font=("Helvetica", 18))
-        self.preview_label.grid(row=row, column=2, padx=5, pady=pady_default, sticky="w")
-        self.font_var.trace_add('write', self.update_preview_font)
-        row += 1
+        ttk.Label(inner_text, text="字号：").grid(row=0, column=4, padx=(15,0), pady=2, sticky="e")
+        ttk.Spinbox(inner_text, from_=6, to=72, textvariable=self.font_size, width=4).grid(row=0, column=5, padx=0, pady=2, sticky="w")
+        self.font_size.trace_add('write', self.save_config)
 
-        # 坐标框架
-        frame_coord = ttk.Frame(self.root)
-        frame_coord.grid(row=row, column=0, columnspan=3, padx=(padx_left, padx_right), pady=pady_default)
 
-        # 第一行：X、Y 输入 + 单位下拉框
-        ttk.Label(frame_coord, text="X 坐标：").grid(row=0, column=0, padx=5, pady=2, sticky="w")
-        self.x_entry = ttk.Entry(frame_coord, textvariable=self.x_pos, width=8)
-        self.x_entry.grid(row=0, column=1, padx=5, pady=2, sticky="w")
 
-        ttk.Label(frame_coord, text="Y 坐标：").grid(row=0, column=2, padx=10, pady=2, sticky="w")
-        self.y_entry = ttk.Entry(frame_coord, textvariable=self.y_pos, width=8)
-        self.y_entry.grid(row=0, column=3, padx=5, pady=2, sticky="w")
+        # 让内部Frame居中
+        text_frame.columnconfigure(0, weight=1)
 
-        # 单位下拉框
+        # ==================== 坐标区域 ====================
+        coord_frame = ttk.LabelFrame(self.root, text="文本坐标设置", padding=(5, 5, 5, 5))
+        coord_frame.grid(row=2, column=0, columnspan=3, padx=(padx_left, padx_right), pady=pady_default, sticky="we")
+        # 第一行：X、Y、单位（居中）
+        inner_coord = ttk.Frame(coord_frame)
+        inner_coord.grid(row=0, column=0, padx=5, pady=5)
+        ttk.Label(inner_coord, text="X 坐标：").grid(row=0, column=0, padx=0, pady=2, sticky="e")
+        ttk.Entry(inner_coord, textvariable=self.x_pos, width=5).grid(row=0, column=1, padx=(0,5), pady=2, sticky="w")
+        ttk.Label(inner_coord, text="Y 坐标：").grid(row=0, column=2, padx=(15,0), pady=2, sticky="e")
+        ttk.Entry(inner_coord, textvariable=self.y_pos, width=5).grid(row=0, column=3, padx=(0,5), pady=2, sticky="w")
         unit_options = ["点", "百分比", "毫米", "厘米"]
-        ttk.Combobox(frame_coord, textvariable=self.unit_var, values=unit_options,
-                     width=6, state="readonly").grid(row=0, column=4, padx=10, pady=2, sticky="w")
+        ttk.Label(inner_coord, text="单位：").grid(row=0, column=4, padx=(15,0), pady=2, sticky="e")
+        ttk.Combobox(inner_coord, textvariable=self.unit_var, values=unit_options,
+                        width=6, state="readonly").grid(row=0, column=5, padx=0, pady=2, sticky="w")
+        # 绑定变化
+        self.x_pos.trace_add('write', self.on_coord_changed)
+        self.y_pos.trace_add('write', self.on_coord_changed)
+        self.unit_var.trace_add('write', self.on_coord_changed)
 
-        # 绑定输入变化，更新辅助提示
-        self.x_pos.trace_add('write', self.update_coord_hint)
-        self.y_pos.trace_add('write', self.update_coord_hint)
-        self.unit_var.trace_add('write', self.update_coord_hint)
+        # 第二行：原点说明（居中）
+        ttk.Label(inner_coord, text="（原点在左下角，72 点 = 1 英寸）",
+                    foreground="grey", font=("TkDefaultFont", 8)).grid(row=1, column=0, columnspan=6,
+                                                                padx=5, pady=(2, 0))
+        # 第三行：辅助提示（居中）
+        self.hint_label = ttk.Label(inner_coord, text="请添加 PDF 文件", foreground="blue", font=("TkDefaultFont", 8))
+        self.hint_label.grid(row=2, column=0, columnspan=6, padx=5, pady=(2, 0))
 
-        # 第二行：原点说明
-        ttk.Label(frame_coord, text="（原点在左下角，72 点 = 1 英寸）",
-                  foreground="gray", font=("Arial", 8)).grid(row=1, column=0, columnspan=5,
-                                                              padx=5, pady=(2, 0), sticky="w")
+        coord_frame.columnconfigure(0, weight=1)
 
-        # 第三行：辅助提示（百分比值）
-        self.hint_label = ttk.Label(frame_coord, text="请先选择输入 PDF", foreground="blue", font=("Arial", 8))
-        self.hint_label.grid(row=2, column=0, columnspan=5, padx=5, pady=(2, 0), sticky="w")
-        row += 1
+        # ==================== 操作按钮 ====================
+        btn_frame = ttk.Frame(self.root)
+        btn_frame.grid(row=3, column=0, columnspan=3, pady=10)
+        ttk.Button(btn_frame, text="预览第一页", command=self.preview_first_page).pack(side=tk.LEFT, padx=5)
+        ttk.Button(btn_frame, text="添加文字并生成 PDF", command=self.process_files).pack(side=tk.LEFT, padx=5)
 
-        # 操作按钮
-        ttk.Button(self.root, text="添加文字并生成 PDF", command=self.process_pdf).grid(row=row, column=0, columnspan=3, pady=15)
-        row += 1
+        # ==================== 状态栏 ====================
+        self.status_label = ttk.Label(self.root, text="请添加 PDF 文件", foreground="gray")
+        self.status_label.grid(row=4, column=0, columnspan=3, pady=(0, 10))
 
-        # 状态栏
-        self.status_label = ttk.Label(self.root, text="请选择输入文件", foreground="gray")
-        self.status_label.grid(row=row, column=0, columnspan=3, pady=(0, 10))
+        # 配置主窗口列权重，使各区域自动伸展
+        self.root.columnconfigure(1, weight=1)
 
-    def update_preview_font(self, *args):
-        """更新预览标签的字体（统一字号18）"""
-        font_name = self.font_var.get()
-        try:
-            self.preview_label.config(font=(font_name, 18))
-        except:
-            self.preview_label.config(font=("Arial", 18))
-
-    def browse_input(self):
-        file_path = filedialog.askopenfilename(
-            title="选择输入 PDF",
+    # ---------- 文件浏览 ----------
+    def browse_files(self):
+        files = filedialog.askopenfilenames(
+            title="选择 PDF 文件（可多选）",
             filetypes=[("PDF 文件", "*.pdf"), ("所有文件", "*.*")]
         )
-        if file_path:
-            self.input_path.set(file_path)
-            # 根据后缀自动生成输出路径
-            base, ext = os.path.splitext(file_path)
-            suffix = self.suffix_var.get().strip()
-            if suffix:
-                self.output_path.set(base + suffix + ".pdf")
-            else:
-                self.output_path.set(base + ".pdf")
+        if not files:
+            return
+        # 添加到列表（去重）
+        for f in files:
+            if f not in self.selected_files:
+                self.selected_files.append(f)
+                self.listbox.insert(tk.END, f)
+        # 更新输出相关
+        self.update_output_mode()
 
-            # 读取第一页尺寸并显示
+        # 读取第一个文件的尺寸
+        if self.selected_files:
             try:
-                with open(file_path, "rb") as f:
+                with open(self.selected_files[0], "rb") as f:
                     reader = PdfReader(f)
                     first_page = reader.pages[0]
                     self.page_width = float(first_page.mediabox.width)
                     self.page_height = float(first_page.mediabox.height)
                 self.update_coord_hint()
-                # 状态栏显示具体尺寸
+                count = len(self.selected_files)
                 self.status_label.config(
-                    text=f"页面尺寸：{self.page_width:.1f} × {self.page_height:.1f} pt",
+                    text=f"已选 {count} 个文件，页面尺寸：{self.page_width:.1f}×{self.page_height:.1f} pt",
                     foreground="green"
                 )
             except Exception as e:
                 self.page_width = None
                 self.page_height = None
-                self.hint_label.config(text="无法读取页面尺寸，请检查PDF文件", foreground="red")
-                self.status_label.config(text="读取失败", foreground="red")
+                self.hint_label.config(text="无法读取页面尺寸", foreground="red")
+                self.status_label.config(text="读取尺寸失败", foreground="red")
 
+    def remove_selected(self, event=None):
+        """删除列表中选中的项"""
+        selected = self.listbox.curselection()
+        if not selected:
+            return
+        # 从后往前删除
+        for idx in reversed(selected):
+            del self.selected_files[idx]
+            self.listbox.delete(idx)
+        self.update_output_mode()
+        if not self.selected_files:
+            self.status_label.config(text="文件列表已清空", foreground="blue")
+        else:
+            self.status_label.config(text=f"已移除选中，剩余 {len(self.selected_files)} 个", foreground="blue")
+
+    def update_output_mode(self):
+        count = len(self.selected_files)
+        if count == 0:
+            # 清空并设为只读
+            self.output_entry.config(state="normal")
+            self.output_entry.delete(0, tk.END)
+            self.output_entry.insert(0, "")
+            self.output_entry.config(state="readonly")
+            # 显示“另存为”按钮，隐藏“选择目录”
+            self.dir_btn.pack_forget()
+            self.output_btn.pack(side=tk.LEFT)  # 重新显示
+        elif count == 1:
+            input_file = self.selected_files[0]
+            base, ext = os.path.splitext(input_file)
+            suffix = self.suffix_var.get().strip()
+            out_path = base + suffix + ".pdf" if suffix else base + ".pdf"
+            self.output_entry.config(state="normal")
+            self.output_entry.delete(0, tk.END)
+            self.output_entry.insert(0, out_path)
+            self.output_entry.config(state="normal")  # 保持可编辑
+            self.dir_btn.pack_forget()
+            self.output_btn.pack(side=tk.LEFT)
+        else:  # 多文件
+            self.output_entry.config(state="normal")
+            self.output_entry.delete(0, tk.END)
+            self.output_entry.insert(0, "请选择输出目录")
+            self.output_entry.config(state="readonly")
+            self.output_btn.pack_forget()
+            self.dir_btn.pack(side=tk.LEFT)
+            self.output_dir = None
+
+    # ---------- 输出路径/目录选择 ----------
     def browse_output(self):
+        if not self.selected_files:
+            self.status_label.config(text="请先添加 PDF 文件", foreground="red")
+            return
         file_path = filedialog.asksaveasfilename(
             title="保存 PDF 为",
             defaultextension=".pdf",
             filetypes=[("PDF 文件", "*.pdf"), ("所有文件", "*.*")]
         )
         if file_path:
-            self.output_path.set(file_path)
+            self.output_entry.config(state="normal")
+            self.output_entry.delete(0, tk.END)
+            self.output_entry.insert(0, file_path)
+            self.output_entry.config(state="normal")
             self.status_label.config(text="已指定输出路径", foreground="green")
 
-    def update_coord_hint(self, *args):
-        """更新辅助提示：显示当前坐标对应的百分比值"""
-        if self.page_width is None or self.page_height is None:
-            self.hint_label.config(text="请先选择输入 PDF 以获取页面尺寸", foreground="blue")
-            return
+    def browse_output_dir(self):
+        dir_path = filedialog.askdirectory(title="选择输出目录")
+        if dir_path:
+            self.output_dir = dir_path
+            self.output_entry.config(state="normal")
+            self.output_entry.delete(0, tk.END)
+            self.output_entry.insert(0, dir_path)
+            self.output_entry.config(state="readonly")
+            self.status_label.config(text=f"输出目录：{dir_path}", foreground="green")
 
+    # ---------- 坐标变化处理 ----------
+    def on_coord_changed(self, *args):
+        self.save_config()
+        self.update_coord_hint()
+
+    def update_coord_hint(self):
+        if self.page_width is None or self.page_height is None:
+            self.hint_label.config(text="请添加 PDF 文件以获取尺寸", foreground="blue")
+            return
         try:
             x_val = self.x_pos.get()
             y_val = self.y_pos.get()
         except:
             self.hint_label.config(text="坐标值无效", foreground="red")
             return
-
         unit = self.unit_var.get()
         x_pt, y_pt = self.convert_to_points(x_val, y_val, unit)
-
-        x_percent = (x_pt / self.page_width) * 100 if self.page_width else 0
-        y_percent = (y_pt / self.page_height) * 100 if self.page_height else 0
-
+        x_percent = x_pt / self.page_width * 100 if self.page_width else 0
+        y_percent = y_pt / self.page_height * 100 if self.page_height else 0
         self.hint_label.config(
             text=f"X: {x_pt:.1f} pt ({x_percent:.1f}%)   Y: {y_pt:.1f} pt ({y_percent:.1f}%)",
             foreground="blue"
         )
 
+    # ---------- 单位转换 ----------
     def convert_to_points(self, x_val, y_val, unit):
-        """将用户输入值按单位转换为点"""
         if unit == "点":
             return x_val, y_val
         elif unit == "百分比":
@@ -270,59 +392,177 @@ class PDFLabelApp:
         else:
             return x_val, y_val
 
-    def process_pdf(self):
-        input_file = self.input_path.get().strip()
-        output_file = self.output_path.get().strip()
-        text = self.text_content.get().strip()
-        if not text:
-            messagebox.showerror("错误", "文字内容不能为空")
+    # ---------- 预览 ----------
+    def preview_first_page(self):
+        if not self.selected_files:
+            messagebox.showwarning("提示", "请先添加至少一个 PDF 文件。")
             return
-        if not input_file or not output_file:
-            messagebox.showerror("错误", "请选择输入和输出路径")
-            return
+        input_file = self.selected_files[0]
         if not os.path.exists(input_file):
-            messagebox.showerror("错误", "输入文件不存在")
+            messagebox.showerror("错误", f"文件不存在：{input_file}")
             return
-
-        output_dir = os.path.dirname(output_file)
-        if output_dir and not os.path.exists(output_dir):
-            messagebox.showerror("错误", f"输出目录不存在：{output_dir}")
-            return
-        if output_dir and not os.access(output_dir, os.W_OK):
-            messagebox.showerror("错误", f"输出目录不可写：{output_dir}")
-            return
-
-        if os.path.exists(output_file):
-            if not messagebox.askyesno("文件已存在", f"文件 {os.path.basename(output_file)} 已存在，是否覆盖？"):
-                return
 
         try:
-            self.status_label.config(text="正在处理，请稍候...", foreground="blue")
-            self.root.update()
+            if self.page_width is None or self.page_height is None:
+                self.read_page_size(input_file)
 
             x_val = self.x_pos.get()
             y_val = self.y_pos.get()
             unit = self.unit_var.get()
             x_pt, y_pt = self.convert_to_points(x_val, y_val, unit)
 
-            self.add_text_to_pdf(
-                input_file, output_file, text,
-                x_pt, y_pt,
-                self.font_size.get(), self.font_var.get()
-            )
+            with open(input_file, "rb") as f:
+                reader = PdfReader(f)
+                first_page = reader.pages[0]
+                page_width = float(first_page.mediabox.width)
+                page_height = float(first_page.mediabox.height)
 
-            self.status_label.config(text=f"✅ 成功生成：{os.path.basename(output_file)}", foreground="green")
-            messagebox.showinfo("完成", f"文字已添加成功！\n保存至：{output_file}")
-        except pdf_errors.PdfReadError as e:
-            self.status_label.config(text="❌ PDF 读取错误", foreground="red")
-            messagebox.showerror("PDF 错误", f"无法读取输入 PDF 文件：\n{str(e)}\n请确认文件有效且未损坏。")
-        except PermissionError as e:
-            self.status_label.config(text="❌ 权限错误", foreground="red")
-            messagebox.showerror("权限错误", f"无法写入输出文件：\n{str(e)}")
+                packet = BytesIO()
+                c = canvas.Canvas(packet, pagesize=(page_width, page_height))
+                c.setFont(self.font_var.get(), self.font_size.get())
+                c.drawString(x_pt, y_pt, self.text_content.get())
+                c.save()
+                packet.seek(0)
+                text_pdf = PdfReader(packet)
+                text_page = text_pdf.pages[0]
+
+                first_page.merge_page(text_page)
+                writer = PdfWriter()
+                writer.add_page(first_page)
+
+                temp_dir = tempfile.gettempdir()
+                temp_pdf = os.path.join(temp_dir, "preview_madeinChina.pdf")
+                with open(temp_pdf, "wb") as out_f:
+                    writer.write(out_f)
+
+            try:
+                os.startfile(temp_pdf)
+            except:
+                webbrowser.open(temp_pdf)
+
+            self.status_label.config(text="预览已生成，请查看", foreground="green")
+
         except Exception as e:
-            self.status_label.config(text="❌ 处理失败", foreground="red")
-            messagebox.showerror("错误", f"处理出错：\n{str(e)}")
+            messagebox.showerror("预览错误", f"生成预览失败：\n{str(e)}")
 
+    def read_page_size(self, file_path):
+        try:
+            with open(file_path, "rb") as f:
+                reader = PdfReader(f)
+                first_page = reader.pages[0]
+                self.page_width = float(first_page.mediabox.width)
+                self.page_height = float(first_page.mediabox.height)
+        except:
+            self.page_width = None
+            self.page_height = None
+
+    # ---------- 处理 ----------
+    def process_files(self):
+        if not self.selected_files:
+            messagebox.showwarning("提示", "请先添加要处理的 PDF 文件。")
+            return
+
+        text = self.text_content.get().strip()
+        if not text:
+            messagebox.showerror("错误", "文字内容不能为空")
+            return
+
+        # 检查文件存在性
+        for f in self.selected_files:
+            if not os.path.exists(f):
+                messagebox.showerror("错误", f"文件不存在：{f}")
+                return
+
+        count = len(self.selected_files)
+        if count == 1:
+            # 单文件
+            output_path = self.output_entry.get().strip()
+            if not output_path:
+                messagebox.showerror("错误", "请指定输出文件路径")
+                return
+            output_dir = os.path.dirname(output_path)
+            if output_dir and not os.path.exists(output_dir):
+                messagebox.showerror("错误", f"输出目录不存在：{output_dir}")
+                return
+            if output_dir and not os.access(output_dir, os.W_OK):
+                messagebox.showerror("错误", f"输出目录不可写：{output_dir}")
+                return
+            if os.path.exists(output_path):
+                if not messagebox.askyesno("文件已存在", f"文件 {os.path.basename(output_path)} 已存在，是否覆盖？"):
+                    return
+            try:
+                x_val = self.x_pos.get()
+                y_val = self.y_pos.get()
+                unit = self.unit_var.get()
+                x_pt, y_pt = self.convert_to_points(x_val, y_val, unit)
+                self.add_text_to_pdf(self.selected_files[0], output_path, text, x_pt, y_pt,
+                                     self.font_size.get(), self.font_var.get())
+                messagebox.showinfo("完成", f"处理成功！\n保存至：{output_path}")
+                self.status_label.config(text=f"成功生成：{os.path.basename(output_path)}", foreground="green")
+            except Exception as e:
+                messagebox.showerror("错误", f"处理失败：\n{str(e)}")
+                self.status_label.config(text="处理失败", foreground="red")
+            return
+
+        # 多文件
+        if not self.output_dir:
+            messagebox.showerror("错误", "请选择输出目录")
+            return
+        if not os.path.exists(self.output_dir):
+            try:
+                os.makedirs(self.output_dir)
+            except Exception as e:
+                messagebox.showerror("错误", f"无法创建输出目录：\n{str(e)}")
+                return
+        if not os.access(self.output_dir, os.W_OK):
+            messagebox.showerror("错误", f"输出目录不可写：{self.output_dir}")
+            return
+
+        suffix = self.suffix_var.get().strip()
+        success = 0
+        fail = 0
+        fail_details = []
+
+        self.status_label.config(text="正在批量处理...", foreground="blue")
+        self.root.update()
+
+        total = len(self.selected_files)
+        for idx, input_file in enumerate(self.selected_files, 1):
+            try:
+                base_name = os.path.basename(input_file)
+                base, ext = os.path.splitext(base_name)
+                if suffix:
+                    output_name = base + suffix + ".pdf"
+                else:
+                    output_name = base + ".pdf"
+                output_path = os.path.join(self.output_dir, output_name)
+
+                x_val = self.x_pos.get()
+                y_val = self.y_pos.get()
+                unit = self.unit_var.get()
+                x_pt, y_pt = self.convert_to_points(x_val, y_val, unit)
+
+                self.add_text_to_pdf(input_file, output_path, text, x_pt, y_pt,
+                                     self.font_size.get(), self.font_var.get())
+                success += 1
+                self.status_label.config(text=f"处理中 {idx}/{total}: {base_name} 成功")
+                self.root.update_idletasks()
+            except Exception as e:
+                fail += 1
+                fail_details.append(f"{base_name}: {str(e)}")
+                self.status_label.config(text=f"处理中 {idx}/{total}: {base_name} 失败")
+                self.root.update_idletasks()
+
+        msg = f"批量处理完成！\n成功：{success} 个\n失败：{fail} 个"
+        if fail_details:
+            msg += "\n\n失败详情：\n" + "\n".join(fail_details)
+        messagebox.showinfo("批量完成", msg)
+        if fail == 0:
+            self.status_label.config(text=f"全部成功！共 {success} 个文件", foreground="green")
+        else:
+            self.status_label.config(text=f"完成，成功 {success}，失败 {fail}", foreground="orange")
+
+    # ---------- 核心添加文字 ----------
     def add_text_to_pdf(self, input_pdf_path, output_pdf_path, text, x, y, font_size, font_name):
         with open(input_pdf_path, "rb") as f:
             existing_pdf = PdfReader(f)
@@ -340,12 +580,9 @@ class PDFLabelApp:
             text_page = text_pdf.pages[0]
 
             output = PdfWriter()
-            total_pages = len(existing_pdf.pages)
-            for i, page in enumerate(existing_pdf.pages, start=1):
+            for page in existing_pdf.pages:
                 page.merge_page(text_page)
                 output.add_page(page)
-                self.status_label.config(text=f"正在处理第 {i}/{total_pages} 页...")
-                self.root.update_idletasks()
 
             with open(output_pdf_path, "wb") as out_f:
                 output.write(out_f)
@@ -367,16 +604,12 @@ if __name__ == "__main__":
     scale = dpi / 96.0
     root.tk.call('tk', 'scaling', scale)
 
-    win_w_logical = 500
-    win_h_logical = 400
-
-    screen_w_physical = root.winfo_screenwidth()
-    screen_h_physical = root.winfo_screenheight()
-    screen_w_logical = screen_w_physical / scale
-    screen_h_logical = screen_h_physical / scale
-    pos_x = int((screen_w_logical - win_w_logical) // 2)
-    pos_y = int((screen_h_logical - win_h_logical) // 2)
-
+    win_w_logical = 650
+    win_h_logical = 440
+    screen_w = root.winfo_screenwidth() / scale
+    screen_h = root.winfo_screenheight() / scale
+    pos_x = int((screen_w - win_w_logical) // 2)
+    pos_y = int((screen_h - win_h_logical) // 2)
     root.geometry(f"{win_w_logical}x{win_h_logical}+{pos_x}+{pos_y}")
     root.deiconify()
     root.mainloop()
