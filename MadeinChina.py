@@ -40,15 +40,16 @@ PDF 英文标签添加工具
 
 【作者】 羊羊羊
 【创建】 2026-07-13
-【版本】 1.2
+【版本】 1.3
 【许可】 MIT License
 """
 import os
 import json
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, ttk, colorchooser
 from PyPDF2 import PdfReader, PdfWriter, errors as pdf_errors
 from reportlab.pdfgen import canvas
+from reportlab.lib import colors
 from io import BytesIO
 import tempfile
 import webbrowser
@@ -74,6 +75,12 @@ class PDFLabelApp:
         self.suffix_var = tk.StringVar(value="_1")
         self.font_var = tk.StringVar(value="Helvetica")
         self.unit_var = tk.StringVar(value="点")
+        self.color_var = tk.StringVar(value="#000000")
+        self.opacity_var = tk.DoubleVar(value=1.0)
+        self.bold_var = tk.BooleanVar(value=False)
+        self.italic_var = tk.BooleanVar(value=False)
+        self.strike_var = tk.BooleanVar(value=False)
+        self.align_var = tk.StringVar(value="左对齐")
 
         # 页面尺寸
         self.page_width = None
@@ -97,6 +104,12 @@ class PDFLabelApp:
                     self.suffix_var.set(config.get("suffix", "_1"))
                     self.font_var.set(config.get("font", "Helvetica"))
                     self.unit_var.set(config.get("unit", "点"))
+                    self.color_var.set(config.get("color", "#000000"))
+                    self.opacity_var.set(config.get("opacity", 1.0))
+                    self.bold_var.set(config.get("bold", False))
+                    self.italic_var.set(config.get("italic", False))
+                    self.strike_var.set(config.get("strike", False))
+                    self.align_var.set(config.get("align", "左对齐"))
         except Exception:
             pass
 
@@ -110,11 +123,78 @@ class PDFLabelApp:
                 "suffix": self.suffix_var.get(),
                 "font": self.font_var.get(),
                 "unit": self.unit_var.get(),
+                "color": self.color_var.get(),
+                "opacity": self.opacity_var.get(),
+                "bold": self.bold_var.get(),
+                "italic": self.italic_var.get(),
+                "strike": self.strike_var.get(),
+                "align": self.align_var.get(),
             }
             with open(CONFIG_FILE, 'w', encoding='utf-8') as f:
                 json.dump(config, f, indent=2)
         except Exception:
             pass
+    
+    def choose_color(self):
+        color = colorchooser.askcolor(title="选择文字颜色", initialcolor=self.color_var.get())
+        if color and color[1]:
+            self.color_var.set(color[1])
+            self.save_config()
+
+    def resolve_font_name(self, base_font, bold, italic):
+        if base_font.startswith("Helvetica"):
+            if bold and italic:
+                return "Helvetica-BoldOblique"
+            if bold:
+                return "Helvetica-Bold"
+            if italic:
+                return "Helvetica-Oblique"
+            return "Helvetica"
+        if base_font.startswith("Times"):
+            if bold and italic:
+                return "Times-BoldItalic"
+            if bold:
+                return "Times-Bold"
+            if italic:
+                return "Times-Italic"
+            return "Times-Roman"
+        if base_font.startswith("Courier"):
+            if bold and italic:
+                return "Courier-BoldOblique"
+            if bold:
+                return "Courier-Bold"
+            if italic:
+                return "Courier-Oblique"
+            return "Courier"
+        return base_font
+    
+    def draw_text_with_style(self, c, text, x, y, font_name, font_size):
+        c.setFont(font_name, font_size)
+        c.setFillColor(colors.HexColor(self.color_var.get()))
+        c.setFillAlpha(self.opacity_var.get())
+
+        align = self.align_var.get()
+        if align == "居中":
+            c.drawCentredString(x, y, text)
+        elif align == "右对齐":
+            c.drawRightString(x, y, text)
+        else:
+            c.drawString(x, y, text)
+
+        if self.strike_var.get():
+            width = c.stringWidth(text, font_name, font_size)
+            if align == "居中":
+                x0 = x - width / 2
+                x1 = x + width / 2
+            elif align == "右对齐":
+                x0 = x - width
+                x1 = x
+            else:
+                x0 = x
+                x1 = x + width
+            c.setStrokeColor(colors.HexColor(self.color_var.get()))
+            c.setLineWidth(max(0.5, font_size / 15))
+            c.line(x0, y + font_size * 0.3, x1, y + font_size * 0.3)
 
     # ---------- 界面构建 ----------
     def create_widgets(self):
@@ -197,7 +277,20 @@ class PDFLabelApp:
         ttk.Spinbox(inner_text, from_=6, to=72, textvariable=self.font_size, width=4).grid(row=0, column=5, padx=0, pady=2, sticky="w")
         self.font_size.trace_add('write', self.save_config)
 
+        ttk.Label(inner_text, text="颜色：").grid(row=1, column=0, padx=0, pady=2, sticky="e")
+        ttk.Button(inner_text, text="选择颜色", command=self.choose_color).grid(row=1, column=1, padx=(0,5), pady=2, sticky="w")
+        ttk.Label(inner_text, textvariable=self.color_var).grid(row=1, column=2, padx=(0,5), pady=2, sticky="w")
 
+        ttk.Label(inner_text, text="透明度：").grid(row=1, column=3, padx=(15,0), pady=2, sticky="e")
+        ttk.Spinbox(inner_text, from_=0.0, to=1.0, increment=0.1, textvariable=self.opacity_var, width=4).grid(row=1, column=4, padx=0, pady=2, sticky="w")
+        self.opacity_var.trace_add('write', self.save_config)
+
+        ttk.Checkbutton(inner_text, text="加粗", variable=self.bold_var).grid(row=2, column=0, padx=0, pady=2, sticky="w")
+        ttk.Checkbutton(inner_text, text="倾斜", variable=self.italic_var).grid(row=2, column=1, padx=0, pady=2, sticky="w")
+        ttk.Checkbutton(inner_text, text="划线", variable=self.strike_var).grid(row=2, column=2, padx=0, pady=2, sticky="w")
+        self.bold_var.trace_add('write', self.save_config)
+        self.italic_var.trace_add('write', self.save_config)
+        self.strike_var.trace_add('write', self.save_config)
 
         # 让内部Frame居中
         text_frame.columnconfigure(0, weight=1)
@@ -216,6 +309,13 @@ class PDFLabelApp:
         ttk.Label(inner_coord, text="单位：").grid(row=0, column=4, padx=(15,0), pady=2, sticky="e")
         ttk.Combobox(inner_coord, textvariable=self.unit_var, values=unit_options,
                         width=6, state="readonly").grid(row=0, column=5, padx=0, pady=2, sticky="w")
+
+        ttk.Label(inner_coord, text="对齐：").grid(row=1, column=0, padx=0, pady=2, sticky="e")
+        align_options = ["左对齐", "居中", "右对齐"]
+        ttk.Combobox(inner_coord, textvariable=self.align_var, values=align_options,
+                        width=8, state="readonly").grid(row=1, column=1, padx=(0,5), pady=2, sticky="w")
+        self.align_var.trace_add('write', self.save_config)
+
         # 绑定变化
         self.x_pos.trace_add('write', self.on_coord_changed)
         self.y_pos.trace_add('write', self.on_coord_changed)
@@ -223,11 +323,11 @@ class PDFLabelApp:
 
         # 第二行：原点说明（居中）
         ttk.Label(inner_coord, text="（原点在左下角，72 点 = 1 英寸）",
-                    foreground="grey", font=("TkDefaultFont", 8)).grid(row=1, column=0, columnspan=6,
+                    foreground="grey", font=("TkDefaultFont", 8)).grid(row=2, column=0, columnspan=6,
                                                                 padx=5, pady=(2, 0))
         # 第三行：辅助提示（居中）
         self.hint_label = ttk.Label(inner_coord, text="请添加 PDF 文件", foreground="blue", font=("TkDefaultFont", 8))
-        self.hint_label.grid(row=2, column=0, columnspan=6, padx=5, pady=(2, 0))
+        self.hint_label.grid(row=3, column=0, columnspan=6, padx=5, pady=(2, 0))
 
         coord_frame.columnconfigure(0, weight=1)
 
@@ -419,8 +519,8 @@ class PDFLabelApp:
 
                 packet = BytesIO()
                 c = canvas.Canvas(packet, pagesize=(page_width, page_height))
-                c.setFont(self.font_var.get(), self.font_size.get())
-                c.drawString(x_pt, y_pt, self.text_content.get())
+                font_name = self.resolve_font_name(self.font_var.get(), self.bold_var.get(), self.italic_var.get())
+                self.draw_text_with_style(c, self.text_content.get(), x_pt, y_pt, font_name, self.font_size.get())
                 c.save()
                 packet.seek(0)
                 text_pdf = PdfReader(packet)
@@ -572,8 +672,8 @@ class PDFLabelApp:
 
             packet = BytesIO()
             c = canvas.Canvas(packet, pagesize=(page_width, page_height))
-            c.setFont(font_name, font_size)
-            c.drawString(x, y, text)
+            resolved_font = self.resolve_font_name(font_name, self.bold_var.get(), self.italic_var.get())
+            self.draw_text_with_style(c, text, x, y, resolved_font, font_size)
             c.save()
             packet.seek(0)
             text_pdf = PdfReader(packet)
@@ -605,7 +705,7 @@ if __name__ == "__main__":
     root.tk.call('tk', 'scaling', scale)
 
     win_w_logical = 650
-    win_h_logical = 440
+    win_h_logical = 550
     screen_w = root.winfo_screenwidth() / scale
     screen_h = root.winfo_screenheight() / scale
     pos_x = int((screen_w - win_w_logical) // 2)
