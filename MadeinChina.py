@@ -44,7 +44,11 @@ PDF 英文标签添加工具
 【许可】 MIT License
 """
 import os
+import re
+import sys
 import json
+import ctypes
+from ctypes import wintypes
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk, colorchooser
 from PyPDF2 import PdfReader, PdfWriter, errors as pdf_errors
@@ -82,6 +86,11 @@ class PDFLabelApp:
         self.strike_var = tk.BooleanVar(value=False)
         self.align_var = tk.StringVar(value="左对齐")
         self.rotation_var = tk.IntVar(value=0)
+        self.page_range_var = tk.StringVar(value="1")
+        self.recent_dir_var = tk.StringVar(value="")
+        self.recent_dirs = []
+        self.last_open_dir = None
+        self.progress_var = tk.DoubleVar(value=0.0)
 
         # 页面尺寸
         self.page_width = None
@@ -92,6 +101,7 @@ class PDFLabelApp:
         self.load_config()
 
         self.create_widgets()
+        self.enable_drag_and_drop()
 
     # ---------- 配置持久化 ----------
     def load_config(self):
@@ -113,6 +123,11 @@ class PDFLabelApp:
                     self.strike_var.set(config.get("strike", False))
                     self.align_var.set(config.get("align", "左对齐"))
                     self.rotation_var.set(config.get("rotation", 0))
+                    self.page_range_var.set(config.get("page_range", "1"))
+                    self.recent_dirs = config.get("recent_dirs", []) or []
+                    self.last_open_dir = config.get("last_open_dir")
+                    if self.recent_dirs:
+                        self.recent_dir_var.set(self.recent_dirs[0])
         except Exception:
             pass
 
@@ -133,6 +148,9 @@ class PDFLabelApp:
                 "strike": self.strike_var.get(),
                 "align": self.align_var.get(),
                 "rotation": self.rotation_var.get(),
+                "page_range": self.page_range_var.get(),
+                "recent_dirs": self.recent_dirs,
+                "last_open_dir": self.last_open_dir,
             }
             with open(CONFIG_FILE, 'w', encoding='utf-8') as f:
                 json.dump(config, f, indent=2)
@@ -156,6 +174,139 @@ class PDFLabelApp:
         if self.text_widget.edit_modified():
             self.save_config()
             self.text_widget.edit_modified(False)
+
+    def add_files(self, files):
+        added = False
+        for f in files:
+            if os.path.isfile(f) and f.lower().endswith('.pdf') and f not in self.selected_files:
+                self.selected_files.append(f)
+                self.listbox.insert(tk.END, f)
+                added = True
+        if added:
+            self.update_output_mode()
+            self.last_open_dir = os.path.dirname(self.selected_files[0])
+            self.update_recent_dirs(self.last_open_dir)
+            try:
+                self.read_page_size(self.selected_files[0])
+                self.update_coord_hint()
+                self.status_label.config(text=f"已添加 {len(self.selected_files)} 个 PDF 文件", foreground="green")
+            except Exception:
+                pass
+
+    def update_recent_dirs(self, directory):
+        if not directory:
+            return
+        if directory in self.recent_dirs:
+            self.recent_dirs.remove(directory)
+        self.recent_dirs.insert(0, directory)
+        self.recent_dirs = self.recent_dirs[:5]
+        self.recent_dir_var.set(self.recent_dirs[0])
+        if hasattr(self, 'recent_combo'):
+            self.recent_combo.config(values=self.recent_dirs)
+        self.save_config()
+
+    def apply_recent_dir(self):
+        dir_path = self.recent_dir_var.get().strip()
+        if dir_path and os.path.isdir(dir_path):
+            self.output_dir = dir_path
+            self.output_entry.config(state='normal')
+            self.output_entry.delete(0, tk.END)
+            self.output_entry.insert(0, dir_path)
+            self.output_entry.config(state='readonly')
+            self.status_label.config(text=f"已使用最近目录：{dir_path}", foreground="green")
+            self.update_recent_dirs(dir_path)
+        else:
+            messagebox.showerror("错误", "请选择有效的最近目录")
+
+    def parse_page_token(self, token, total_pages):
+        token = token.strip()
+        if token in ('first', '首', '第一页'):
+            return 0
+        if token in ('last', '最后', '最后一页'):
+            return total_pages - 1
+        if token.isdigit():
+            n = int(token)
+            return max(0, min(total_pages - 1, n - 1))
+        return None
+
+    def parse_page_range(self, page_range, total_pages):
+        if not page_range or not page_range.strip():
+            return list(range(total_pages))
+        text = page_range.replace('，', ',').replace(' ', '').lower()
+        if text in ('all', '全部'):
+            return list(range(total_pages))
+
+        pages = set()
+        for part in text.split(','):
+            if not part:
+                continue
+            if '-' in part:
+                start_str, end_str = part.split('-', 1)
+                start = self.parse_page_token(start_str, total_pages)
+                end = self.parse_page_token(end_str, total_pages)
+                if start is None or end is None:
+                    continue
+                begin, finish = min(start, end), max(start, end)
+                for i in range(begin, finish + 1):
+                    if 0 <= i < total_pages:
+                        pages.add(i)
+            else:
+                idx = self.parse_page_token(part, total_pages)
+                if idx is not None and 0 <= idx < total_pages:
+                    pages.add(idx)
+        if not pages:
+            return list(range(total_pages))
+        return sorted(pages)
+
+    def enable_drag_and_drop(self):
+        if sys.platform != 'win32':
+            return
+        try:
+            hwnd = self.root.winfo_id()
+            user32 = ctypes.windll.user32
+            shell32 = ctypes.windll.shell32
+            shell32.DragAcceptFiles(hwnd, True)
+
+            WNDPROC = ctypes.WINFUNCTYPE(wintypes.LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+            user32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
+            user32.GetWindowLongPtrW.restype = ctypes.c_void_p
+            user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
+            user32.SetWindowLongPtrW.restype = ctypes.c_void_p
+            user32.CallWindowProcW.argtypes = [ctypes.c_void_p, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+            user32.CallWindowProcW.restype = wintypes.LRESULT
+            shell32.DragQueryFileW.argtypes = [wintypes.HANDLE, wintypes.UINT, wintypes.LPWSTR, ctypes.c_uint]
+            shell32.DragQueryFileW.restype = wintypes.UINT
+            shell32.DragFinish.argtypes = [wintypes.HANDLE]
+            shell32.DragFinish.restype = None
+
+            self._old_wndproc = user32.GetWindowLongPtrW(hwnd, -4)
+            self._wndproc = WNDPROC(lambda hwnd, msg, wparam, lparam: self._window_proc(hwnd, msg, wparam, lparam))
+            user32.SetWindowLongPtrW(hwnd, -4, self._wndproc)
+            self._user32 = user32
+            self._shell32 = shell32
+        except Exception:
+            pass
+
+    def _window_proc(self, hwnd, msg, wparam, lparam):
+        WM_DROPFILES = 0x0233
+        if msg == WM_DROPFILES:
+            try:
+                hDrop = wparam
+                count = self._shell32.DragQueryFileW(hDrop, 0xFFFFFFFF, None, 0)
+                files = []
+                for i in range(count):
+                    length = self._shell32.DragQueryFileW(hDrop, i, None, 0)
+                    buffer = ctypes.create_unicode_buffer(length + 1)
+                    self._shell32.DragQueryFileW(hDrop, i, buffer, length + 1)
+                    files.append(buffer.value)
+                self._shell32.DragFinish(hDrop)
+                self.add_files(files)
+            except Exception:
+                pass
+            return 0
+        if getattr(self, '_old_wndproc', None):
+            return self._user32.CallWindowProcW(self._old_wndproc, hwnd, msg, wparam, lparam)
+        return 0
 
     def resolve_font_name(self, base_font, bold, italic):
         if base_font.startswith("Helvetica"):
@@ -277,6 +428,20 @@ class PDFLabelApp:
         self.dir_btn.pack_forget()  # 默认隐藏
         f_row += 1
 
+        ttk.Label(file_frame, text="页范围：").grid(row=f_row, column=0, padx=5, pady=5, sticky="E")
+        ttk.Entry(file_frame, textvariable=self.page_range_var, width=18).grid(row=f_row, column=1, padx=5, pady=5, sticky="W")
+        self.page_range_var.trace_add('write', self.save_config)
+        ttk.Label(file_frame, text="示例：1,3-5,first,last").grid(row=f_row, column=2, columnspan=2, sticky="w")
+        f_row += 1
+
+        ttk.Label(file_frame, text="最近打开目录：").grid(row=f_row, column=0, padx=5, pady=5, sticky="E")
+        self.recent_combo = ttk.Combobox(file_frame, textvariable=self.recent_dir_var,
+                                         values=self.recent_dirs, width=28, state="readonly")
+        self.recent_combo.grid(row=f_row, column=1, columnspan=2, padx=5, pady=5, sticky="w")
+        self.recent_dir_var.trace_add('write', self.save_config)
+        ttk.Button(file_frame, text="使用目录", command=self.apply_recent_dir).grid(row=f_row, column=3, padx=5, pady=5, sticky="w")
+        f_row += 1
+
         # ==================== 文字设置区域 ====================
         text_frame = ttk.LabelFrame(self.root, text="文本内容设置", padding=(5, 5, 5, 5))
         text_frame.grid(row=1, column=0, columnspan=3, padx=(padx_left, padx_right), pady=pady_default, sticky="we")
@@ -369,9 +534,12 @@ class PDFLabelApp:
         ttk.Button(btn_frame, text="预览第一页", command=self.preview_first_page).pack(side=tk.LEFT, padx=5)
         ttk.Button(btn_frame, text="添加文字并生成 PDF", command=self.process_files).pack(side=tk.LEFT, padx=5)
 
+        self.progress_bar = ttk.Progressbar(self.root, variable=self.progress_var, maximum=100, mode='determinate')
+        self.progress_bar.grid(row=4, column=0, columnspan=3, sticky="we", padx=(padx_left, padx_right), pady=(0, 8))
+
         # ==================== 状态栏 ====================
         self.status_label = ttk.Label(self.root, text="请添加 PDF 文件", foreground="gray")
-        self.status_label.grid(row=4, column=0, columnspan=3, pady=(0, 10))
+        self.status_label.grid(row=5, column=0, columnspan=3, pady=(0, 10))
 
         # 配置主窗口列权重，使各区域自动伸展
         self.root.columnconfigure(1, weight=1)
@@ -384,34 +552,7 @@ class PDFLabelApp:
         )
         if not files:
             return
-        # 添加到列表（去重）
-        for f in files:
-            if f not in self.selected_files:
-                self.selected_files.append(f)
-                self.listbox.insert(tk.END, f)
-        # 更新输出相关
-        self.update_output_mode()
-
-        # 读取第一个文件的尺寸
-        if self.selected_files:
-            try:
-                with open(self.selected_files[0], "rb") as f:
-                    reader = PdfReader(f)
-                    first_page = reader.pages[0]
-                    self.page_width = float(first_page.mediabox.width)
-                    self.page_height = float(first_page.mediabox.height)
-                    self.page_rotation = int(first_page.get('/Rotate', 0) or 0)
-                self.update_coord_hint()
-                count = len(self.selected_files)
-                self.status_label.config(
-                    text=f"已选 {count} 个文件，页面尺寸：{self.page_width:.1f}×{self.page_height:.1f} pt，旋转：{self.page_rotation}°",
-                    foreground="green"
-                )
-            except Exception as e:
-                self.page_width = None
-                self.page_height = None
-                self.hint_label.config(text="无法读取页面尺寸", foreground="red")
-                self.status_label.config(text="读取尺寸失败", foreground="red")
+        self.add_files(files)
 
     def remove_selected(self, event=None):
         """删除列表中选中的项"""
@@ -632,7 +773,7 @@ class PDFLabelApp:
                 unit = self.unit_var.get()
                 x_pt, y_pt = self.convert_to_points(x_val, y_val, unit)
                 self.add_text_to_pdf(self.selected_files[0], output_path, text, x_pt, y_pt,
-                                     self.font_size.get(), self.font_var.get())
+                                     self.font_size.get(), self.font_var.get(), self.page_range_var.get())
                 messagebox.showinfo("完成", f"处理成功！\n保存至：{output_path}")
                 self.status_label.config(text=f"成功生成：{os.path.basename(output_path)}", foreground="green")
             except Exception as e:
@@ -659,6 +800,8 @@ class PDFLabelApp:
         fail = 0
         fail_details = []
 
+        self.progress_var.set(0)
+        self.progress_bar.update_idletasks()
         self.status_label.config(text="正在批量处理...", foreground="blue")
         self.root.update()
 
@@ -679,13 +822,17 @@ class PDFLabelApp:
                 x_pt, y_pt = self.convert_to_points(x_val, y_val, unit)
 
                 self.add_text_to_pdf(input_file, output_path, text, x_pt, y_pt,
-                                     self.font_size.get(), self.font_var.get())
+                                     self.font_size.get(), self.font_var.get(), self.page_range_var.get())
                 success += 1
+                self.progress_var.set(idx / total * 100)
+                self.progress_bar.update_idletasks()
                 self.status_label.config(text=f"处理中 {idx}/{total}: {base_name} 成功")
                 self.root.update_idletasks()
             except Exception as e:
                 fail += 1
                 fail_details.append(f"{base_name}: {str(e)}")
+                self.progress_var.set(idx / total * 100)
+                self.progress_bar.update_idletasks()
                 self.status_label.config(text=f"处理中 {idx}/{total}: {base_name} 失败")
                 self.root.update_idletasks()
 
@@ -699,25 +846,26 @@ class PDFLabelApp:
             self.status_label.config(text=f"完成，成功 {success}，失败 {fail}", foreground="orange")
 
     # ---------- 核心添加文字 ----------
-    def add_text_to_pdf(self, input_pdf_path, output_pdf_path, text, x, y, font_size, font_name):
+    def add_text_to_pdf(self, input_pdf_path, output_pdf_path, text, x, y, font_size, font_name, page_range="1"):
         with open(input_pdf_path, "rb") as f:
             existing_pdf = PdfReader(f)
-            first_page = existing_pdf.pages[0]
-            page_width = float(first_page.mediabox.width)
-            page_height = float(first_page.mediabox.height)
-
-            packet = BytesIO()
-            c = canvas.Canvas(packet, pagesize=(page_width, page_height))
-            resolved_font = self.resolve_font_name(font_name, self.bold_var.get(), self.italic_var.get())
-            self.draw_text_with_style(c, text, x, y, resolved_font, font_size)
-            c.save()
-            packet.seek(0)
-            text_pdf = PdfReader(packet)
-            text_page = text_pdf.pages[0]
-
+            total_pages = len(existing_pdf.pages)
+            pages_to_modify = self.parse_page_range(page_range, total_pages)
             output = PdfWriter()
-            for page in existing_pdf.pages:
-                page.merge_page(text_page)
+
+            for page_index, page in enumerate(existing_pdf.pages):
+                if page_index in pages_to_modify:
+                    page_width = float(page.mediabox.width)
+                    page_height = float(page.mediabox.height)
+                    packet = BytesIO()
+                    c = canvas.Canvas(packet, pagesize=(page_width, page_height))
+                    resolved_font = self.resolve_font_name(font_name, self.bold_var.get(), self.italic_var.get())
+                    self.draw_text_with_style(c, text, x, y, resolved_font, font_size)
+                    c.save()
+                    packet.seek(0)
+                    text_pdf = PdfReader(packet)
+                    text_page = text_pdf.pages[0]
+                    page.merge_page(text_page)
                 output.add_page(page)
 
             with open(output_pdf_path, "wb") as out_f:
