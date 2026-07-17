@@ -81,10 +81,12 @@ class PDFLabelApp:
         self.italic_var = tk.BooleanVar(value=False)
         self.strike_var = tk.BooleanVar(value=False)
         self.align_var = tk.StringVar(value="左对齐")
+        self.rotation_var = tk.IntVar(value=0)
 
         # 页面尺寸
         self.page_width = None
         self.page_height = None
+        self.page_rotation = 0
 
         # 加载配置
         self.load_config()
@@ -110,13 +112,14 @@ class PDFLabelApp:
                     self.italic_var.set(config.get("italic", False))
                     self.strike_var.set(config.get("strike", False))
                     self.align_var.set(config.get("align", "左对齐"))
+                    self.rotation_var.set(config.get("rotation", 0))
         except Exception:
             pass
 
     def save_config(self, *args):
         try:
             config = {
-                "text": self.text_content.get(),
+                "text": self.get_text_content(),
                 "font_size": self.font_size.get(),
                 "x": self.x_pos.get(),
                 "y": self.y_pos.get(),
@@ -129,6 +132,7 @@ class PDFLabelApp:
                 "italic": self.italic_var.get(),
                 "strike": self.strike_var.get(),
                 "align": self.align_var.get(),
+                "rotation": self.rotation_var.get(),
             }
             with open(CONFIG_FILE, 'w', encoding='utf-8') as f:
                 json.dump(config, f, indent=2)
@@ -140,6 +144,18 @@ class PDFLabelApp:
         if color and color[1]:
             self.color_var.set(color[1])
             self.save_config()
+
+    def get_text_content(self):
+        if hasattr(self, 'text_widget') and self.text_widget:
+            return self.text_widget.get("1.0", "end").rstrip("\n")
+        return self.text_content.get()
+
+    def on_text_modified(self, event=None):
+        if not hasattr(self, 'text_widget') or not self.text_widget:
+            return
+        if self.text_widget.edit_modified():
+            self.save_config()
+            self.text_widget.edit_modified(False)
 
     def resolve_font_name(self, base_font, bold, italic):
         if base_font.startswith("Helvetica"):
@@ -174,27 +190,38 @@ class PDFLabelApp:
         c.setFillAlpha(self.opacity_var.get())
 
         align = self.align_var.get()
-        if align == "居中":
-            c.drawCentredString(x, y, text)
-        elif align == "右对齐":
-            c.drawRightString(x, y, text)
-        else:
-            c.drawString(x, y, text)
+        lines = text.replace('\\n', '\n').splitlines() or ['']
+        line_height = font_size * 1.2
+        rotation = self.rotation_var.get() % 360
 
-        if self.strike_var.get():
-            width = c.stringWidth(text, font_name, font_size)
+        c.saveState()
+        c.translate(x, y)
+        if rotation:
+            c.rotate(rotation)
+
+        for index, line in enumerate(lines):
+            line_y = - index * line_height
+            width = c.stringWidth(line, font_name, font_size)
             if align == "居中":
-                x0 = x - width / 2
-                x1 = x + width / 2
+                c.drawCentredString(0, line_y, line)
+                if self.strike_var.get():
+                    c.setStrokeColor(colors.HexColor(self.color_var.get()))
+                    c.setLineWidth(max(0.5, font_size / 15))
+                    c.line(-width / 2, line_y + font_size * 0.3, width / 2, line_y + font_size * 0.3)
             elif align == "右对齐":
-                x0 = x - width
-                x1 = x
+                c.drawRightString(0, line_y, line)
+                if self.strike_var.get():
+                    c.setStrokeColor(colors.HexColor(self.color_var.get()))
+                    c.setLineWidth(max(0.5, font_size / 15))
+                    c.line(-width, line_y + font_size * 0.3, 0, line_y + font_size * 0.3)
             else:
-                x0 = x
-                x1 = x + width
-            c.setStrokeColor(colors.HexColor(self.color_var.get()))
-            c.setLineWidth(max(0.5, font_size / 15))
-            c.line(x0, y + font_size * 0.3, x1, y + font_size * 0.3)
+                c.drawString(0, line_y, line)
+                if self.strike_var.get():
+                    c.setStrokeColor(colors.HexColor(self.color_var.get()))
+                    c.setLineWidth(max(0.5, font_size / 15))
+                    c.line(0, line_y + font_size * 0.3, width, line_y + font_size * 0.3)
+
+        c.restoreState()
 
     # ---------- 界面构建 ----------
     def create_widgets(self):
@@ -258,36 +285,41 @@ class PDFLabelApp:
         inner_text = ttk.Frame(text_frame)
         inner_text.grid(row=0, column=0, padx=5, pady=5)
 
-        ttk.Label(inner_text, text="内容：").grid(row=0, column=0, padx=0, pady=2, sticky="e")
-        content_entry = ttk.Entry(inner_text, textvariable=self.text_content, width=15)  # 缩小宽度
-        content_entry.grid(row=0, column=1, padx=(0,5), pady=2, sticky="w")
-        self.text_content.trace_add('write', self.save_config)
+        ttk.Label(inner_text, text="内容：").grid(row=0, column=0, padx=0, pady=2, sticky="ne")
+        self.text_widget = tk.Text(inner_text, width=25, height=3, wrap=tk.WORD)
+        self.text_widget.grid(row=0, column=1, columnspan=5, padx=(0,5), pady=2, sticky="w")
+        self.text_widget.insert("1.0", self.text_content.get())
+        self.text_widget.bind("<<Modified>>", self.on_text_modified)
+        self.text_widget.edit_modified(False)
 
-
-        ttk.Label(inner_text, text="字体：").grid(row=0, column=2, padx=(15,0), pady=2, sticky="e")
+        ttk.Label(inner_text, text="字体：").grid(row=1, column=0, padx=0, pady=2, sticky="e")
         font_options = [
             "Helvetica", "Times-Roman", "Courier", "Arial",
             "Verdana", "Times-Bold", "Helvetica-Bold", "Courier-Bold"
         ]
         ttk.Combobox(inner_text, textvariable=self.font_var, values=font_options,
-                        width=12, state="readonly").grid(row=0, column=3, padx=(0,5), pady=2, sticky="w")
+                        width=12, state="readonly").grid(row=1, column=1, padx=(0,5), pady=2, sticky="w")
         self.font_var.trace_add('write', self.save_config)
 
-        ttk.Label(inner_text, text="字号：").grid(row=0, column=4, padx=(15,0), pady=2, sticky="e")
-        ttk.Spinbox(inner_text, from_=6, to=72, textvariable=self.font_size, width=4).grid(row=0, column=5, padx=0, pady=2, sticky="w")
+        ttk.Label(inner_text, text="字号：").grid(row=1, column=2, padx=(15,0), pady=2, sticky="e")
+        ttk.Spinbox(inner_text, from_=6, to=72, textvariable=self.font_size, width=4).grid(row=1, column=3, padx=0, pady=2, sticky="w")
         self.font_size.trace_add('write', self.save_config)
 
-        ttk.Label(inner_text, text="颜色：").grid(row=1, column=0, padx=0, pady=2, sticky="e")
-        ttk.Button(inner_text, text="选择颜色", command=self.choose_color).grid(row=1, column=1, padx=(0,5), pady=2, sticky="w")
-        ttk.Label(inner_text, textvariable=self.color_var).grid(row=1, column=2, padx=(0,5), pady=2, sticky="w")
+        ttk.Label(inner_text, text="颜色：").grid(row=2, column=0, padx=0, pady=2, sticky="e")
+        ttk.Button(inner_text, text="选择颜色", command=self.choose_color).grid(row=2, column=1, padx=(0,5), pady=2, sticky="w")
+        ttk.Label(inner_text, textvariable=self.color_var).grid(row=2, column=2, padx=(0,5), pady=2, sticky="w")
 
-        ttk.Label(inner_text, text="透明度：").grid(row=1, column=3, padx=(15,0), pady=2, sticky="e")
-        ttk.Spinbox(inner_text, from_=0.0, to=1.0, increment=0.1, textvariable=self.opacity_var, width=4).grid(row=1, column=4, padx=0, pady=2, sticky="w")
+        ttk.Label(inner_text, text="透明度：").grid(row=2, column=3, padx=(15,0), pady=2, sticky="e")
+        ttk.Spinbox(inner_text, from_=0.0, to=1.0, increment=0.1, textvariable=self.opacity_var, width=4).grid(row=2, column=4, padx=0, pady=2, sticky="w")
         self.opacity_var.trace_add('write', self.save_config)
 
-        ttk.Checkbutton(inner_text, text="加粗", variable=self.bold_var).grid(row=2, column=0, padx=0, pady=2, sticky="w")
-        ttk.Checkbutton(inner_text, text="倾斜", variable=self.italic_var).grid(row=2, column=1, padx=0, pady=2, sticky="w")
-        ttk.Checkbutton(inner_text, text="划线", variable=self.strike_var).grid(row=2, column=2, padx=0, pady=2, sticky="w")
+        ttk.Label(inner_text, text="旋转：").grid(row=3, column=0, padx=0, pady=2, sticky="e")
+        ttk.Spinbox(inner_text, from_=-360, to=360, increment=1, textvariable=self.rotation_var, width=6).grid(row=3, column=1, padx=(0,5), pady=2, sticky="w")
+        self.rotation_var.trace_add('write', self.save_config)
+
+        ttk.Checkbutton(inner_text, text="加粗", variable=self.bold_var).grid(row=3, column=2, padx=0, pady=2, sticky="w")
+        ttk.Checkbutton(inner_text, text="倾斜", variable=self.italic_var).grid(row=3, column=3, padx=0, pady=2, sticky="w")
+        ttk.Checkbutton(inner_text, text="划线", variable=self.strike_var).grid(row=3, column=4, padx=0, pady=2, sticky="w")
         self.bold_var.trace_add('write', self.save_config)
         self.italic_var.trace_add('write', self.save_config)
         self.strike_var.trace_add('write', self.save_config)
@@ -368,10 +400,11 @@ class PDFLabelApp:
                     first_page = reader.pages[0]
                     self.page_width = float(first_page.mediabox.width)
                     self.page_height = float(first_page.mediabox.height)
+                    self.page_rotation = int(first_page.get('/Rotate', 0) or 0)
                 self.update_coord_hint()
                 count = len(self.selected_files)
                 self.status_label.config(
-                    text=f"已选 {count} 个文件，页面尺寸：{self.page_width:.1f}×{self.page_height:.1f} pt",
+                    text=f"已选 {count} 个文件，页面尺寸：{self.page_width:.1f}×{self.page_height:.1f} pt，旋转：{self.page_rotation}°",
                     foreground="green"
                 )
             except Exception as e:
@@ -472,8 +505,9 @@ class PDFLabelApp:
         x_pt, y_pt = self.convert_to_points(x_val, y_val, unit)
         x_percent = x_pt / self.page_width * 100 if self.page_width else 0
         y_percent = y_pt / self.page_height * 100 if self.page_height else 0
+        rotation_text = f" 旋转：{self.page_rotation}°" if self.page_rotation else ""
         self.hint_label.config(
-            text=f"X: {x_pt:.1f} pt ({x_percent:.1f}%)   Y: {y_pt:.1f} pt ({y_percent:.1f}%)",
+            text=f"X: {x_pt:.1f} pt ({x_percent:.1f}%)   Y: {y_pt:.1f} pt ({y_percent:.1f}%){rotation_text}",
             foreground="blue"
         )
 
@@ -552,9 +586,11 @@ class PDFLabelApp:
                 first_page = reader.pages[0]
                 self.page_width = float(first_page.mediabox.width)
                 self.page_height = float(first_page.mediabox.height)
+                self.page_rotation = int(first_page.get('/Rotate', 0) or 0)
         except:
             self.page_width = None
             self.page_height = None
+            self.page_rotation = 0
 
     # ---------- 处理 ----------
     def process_files(self):
@@ -562,7 +598,7 @@ class PDFLabelApp:
             messagebox.showwarning("提示", "请先添加要处理的 PDF 文件。")
             return
 
-        text = self.text_content.get().strip()
+        text = self.get_text_content().strip()
         if not text:
             messagebox.showerror("错误", "文字内容不能为空")
             return
