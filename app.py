@@ -2,8 +2,6 @@ import os
 import sys
 import ctypes
 from ctypes import wintypes
-import json
-import urllib.request
 import tempfile
 import webbrowser
 import tkinter as tk
@@ -14,13 +12,10 @@ from config_utils import load_config, save_config
 from pdf_utils import (
     STANDARD_FONTS,
     resolve_font_name,
-    parse_page_token,
     parse_page_range,
     create_multi_overlay_pdf_bytes,
     add_text_to_pdf,
 )
-
-VERSION = "1.4"
 
 
 class PDFLabelApp:
@@ -47,11 +42,6 @@ class PDFLabelApp:
         self.rotation_var = tk.IntVar(value=0)
         self.page_range_var = tk.StringVar(value="1")
         self.extra_positions_text = ""
-        self.update_url_var = tk.StringVar(value="")
-        self.auto_check_var = tk.BooleanVar(value=False)
-        self.recent_dir_var = tk.StringVar(value="")
-        self.recent_dirs = []
-        self.last_open_dir = None
         self.progress_var = tk.DoubleVar(value=0.0)
 
         self.page_width = None
@@ -61,8 +51,6 @@ class PDFLabelApp:
         self.load_config()
         self.create_widgets()
         self.enable_drag_and_drop()
-        if self.auto_check_var.get():
-            self.root.after(500, lambda: self.check_for_updates(show_result=False, suppress_latest=True))
 
     def load_config(self):
         config = load_config()
@@ -82,12 +70,6 @@ class PDFLabelApp:
         self.rotation_var.set(config.get("rotation", 0))
         self.page_range_var.set(config.get("page_range", "1"))
         self.extra_positions_text = config.get("extra_positions", "")
-        self.update_url_var.set(config.get("update_url", ""))
-        self.auto_check_var.set(config.get("auto_check_update", False))
-        self.recent_dirs = config.get("recent_dirs", []) or []
-        self.last_open_dir = config.get("last_open_dir")
-        if self.recent_dirs:
-            self.recent_dir_var.set(self.recent_dirs[0])
 
     def save_config(self, *args):
         config = {
@@ -107,10 +89,6 @@ class PDFLabelApp:
             "rotation": self.rotation_var.get(),
             "page_range": self.page_range_var.get(),
             "extra_positions": self.get_extra_positions_text(),
-            "update_url": self.update_url_var.get(),
-            "auto_check_update": self.auto_check_var.get(),
-            "recent_dirs": self.recent_dirs,
-            "last_open_dir": self.last_open_dir,
         }
         save_config(config)
 
@@ -118,7 +96,12 @@ class PDFLabelApp:
         color = colorchooser.askcolor(title="选择文字颜色", initialcolor=self.color_var.get())
         if color and color[1]:
             self.color_var.set(color[1])
+            self.on_color_changed()
             self.save_config()
+
+    def on_color_changed(self, *args):
+        if hasattr(self, 'color_display') and self.color_display:
+            self.color_display.config(background=self.color_var.get())
 
     def get_text_content(self):
         if hasattr(self, 'text_widget') and self.text_widget:
@@ -204,8 +187,6 @@ class PDFLabelApp:
                 added = True
         if added:
             self.update_output_mode()
-            self.last_open_dir = os.path.dirname(self.selected_files[0])
-            self.update_recent_dirs(self.last_open_dir)
             try:
                 self.read_page_size(self.selected_files[0])
                 self.update_coord_hint()
@@ -213,33 +194,6 @@ class PDFLabelApp:
             except Exception:
                 pass
 
-    def update_recent_dirs(self, directory):
-        if not directory:
-            return
-        if directory in self.recent_dirs:
-            self.recent_dirs.remove(directory)
-        self.recent_dirs.insert(0, directory)
-        self.recent_dirs = self.recent_dirs[:5]
-        self.recent_dir_var.set(self.recent_dirs[0])
-        if hasattr(self, 'recent_combo'):
-            self.recent_combo.config(values=self.recent_dirs)
-        self.save_config()
-
-    def apply_recent_dir(self):
-        dir_path = self.recent_dir_var.get().strip()
-        if dir_path and os.path.isdir(dir_path):
-            self.output_dir = dir_path
-            self.output_entry.config(state='normal')
-            self.output_entry.delete(0, tk.END)
-            self.output_entry.insert(0, dir_path)
-            self.output_entry.config(state='readonly')
-            self.status_label.config(text=f"已使用最近目录：{dir_path}", foreground="green")
-            self.update_recent_dirs(dir_path)
-        else:
-            messagebox.showerror("错误", "请选择有效的最近目录")
-
-    def parse_page_token(self, token, total_pages):
-        return parse_page_token(token, total_pages)
 
     def browse_files(self):
         files = filedialog.askopenfilenames(
@@ -317,58 +271,6 @@ class PDFLabelApp:
             self.output_entry.insert(0, dir_path)
             self.output_entry.config(state="readonly")
             self.status_label.config(text=f"输出目录：{dir_path}", foreground="green")
-
-    def compare_versions(self, current_version, latest_version):
-        def normalize(version):
-            parts = []
-            for part in str(version).replace('-', '.').split('.'):
-                if part.isdigit():
-                    parts.append(int(part))
-                else:
-                    parts.append(part)
-            return parts
-        return normalize(latest_version) > normalize(current_version)
-
-    def check_for_updates(self, show_result=True, suppress_latest=False):
-        url = self.update_url_var.get().strip()
-        if not url:
-            if show_result:
-                messagebox.showinfo("更新检查", "未配置更新地址")
-            return False
-
-        try:
-            request = urllib.request.Request(url, headers={"User-Agent": "PDFLabelApp"})
-            with urllib.request.urlopen(request, timeout=10) as response:
-                content = response.read().decode("utf-8").strip()
-
-            latest_version = content
-            latest_url = url
-            try:
-                data = json.loads(content)
-                latest_version = data.get("version", latest_version)
-                latest_url = data.get("url", latest_url)
-            except Exception:
-                pass
-
-            latest_version = str(latest_version).strip()
-            if not latest_version:
-                raise ValueError("未能从更新地址获取版本信息")
-
-            if self.compare_versions(VERSION, latest_version):
-                if messagebox.askyesno(
-                    "发现更新",
-                    f"检测到新版本：{latest_version}\n当前版本：{VERSION}\n是否打开更新地址？"
-                ):
-                    webbrowser.open(latest_url)
-                return True
-
-            if show_result and not suppress_latest:
-                messagebox.showinfo("已是最新", f"当前版本 {VERSION} 已是最新")
-            return False
-        except Exception as e:
-            if show_result:
-                messagebox.showerror("更新检查失败", f"检查更新失败：\n{str(e)}")
-            return False
 
     def on_coord_changed(self, *args):
         self.save_config()
@@ -698,29 +600,12 @@ class PDFLabelApp:
         self.dir_btn.pack_forget()
         f_row += 1
 
-        ttk.Label(file_frame, text="页范围：").grid(row=f_row, column=0, padx=5, pady=5, sticky="E")
+        ttk.Label(file_frame, text="处理页范围：").grid(row=f_row, column=0, padx=5, pady=5, sticky="E")
         ttk.Entry(file_frame, textvariable=self.page_range_var, width=18).grid(row=f_row, column=1, padx=5, pady=5, sticky="W")
         self.page_range_var.trace_add('write', self.save_config)
         ttk.Label(file_frame, text="示例：1,3-5,first,last").grid(row=f_row, column=2, columnspan=2, sticky="w")
         f_row += 1
 
-        ttk.Label(file_frame, text="更新地址：").grid(row=f_row, column=0, padx=5, pady=5, sticky="E")
-        ttk.Entry(file_frame, textvariable=self.update_url_var, width=36).grid(row=f_row, column=1, columnspan=2, padx=5, pady=5, sticky="w")
-        ttk.Button(file_frame, text="检查更新", command=self.check_for_updates).grid(row=f_row, column=3, padx=5, pady=5, sticky="w")
-        self.update_url_var.trace_add('write', self.save_config)
-        f_row += 1
-
-        ttk.Checkbutton(file_frame, text="启动时自动检查更新", variable=self.auto_check_var).grid(row=f_row, column=0, columnspan=2, padx=5, pady=5, sticky="w")
-        self.auto_check_var.trace_add('write', self.save_config)
-        f_row += 1
-
-        ttk.Label(file_frame, text="最近打开目录：").grid(row=f_row, column=0, padx=5, pady=5, sticky="E")
-        self.recent_combo = ttk.Combobox(file_frame, textvariable=self.recent_dir_var,
-                                         values=self.recent_dirs, width=28, state="readonly")
-        self.recent_combo.grid(row=f_row, column=1, columnspan=2, padx=5, pady=5, sticky="w")
-        self.recent_dir_var.trace_add('write', self.save_config)
-        ttk.Button(file_frame, text="使用目录", command=self.apply_recent_dir).grid(row=f_row, column=3, padx=5, pady=5, sticky="w")
-        f_row += 1
 
         text_frame = ttk.LabelFrame(self.root, text="文本内容设置", padding=(5, 5, 5, 5))
         text_frame.grid(row=1, column=0, columnspan=3, padx=(padx_left, padx_right), pady=pady_default, sticky="we")
@@ -744,14 +629,17 @@ class PDFLabelApp:
         self.font_size.trace_add('write', self.save_config)
 
         ttk.Label(inner_text, text="颜色：").grid(row=2, column=0, padx=0, pady=2, sticky="e")
-        ttk.Button(inner_text, text="选择颜色", command=self.choose_color).grid(row=2, column=1, padx=(0,5), pady=2, sticky="w")
+        self.color_display = tk.Label(inner_text, width=3, background=self.color_var.get(), relief=tk.SUNKEN, bd=1, cursor="hand2")
+        self.color_display.grid(row=2, column=1, padx=(0,5), pady=2, sticky="w")
+        self.color_display.bind("<Button-1>", lambda event: self.choose_color())
+        self.color_var.trace_add('write', self.on_color_changed)
         ttk.Label(inner_text, textvariable=self.color_var).grid(row=2, column=2, padx=(0,5), pady=2, sticky="w")
 
-        ttk.Label(inner_text, text="透明度：").grid(row=2, column=3, padx=(15,0), pady=2, sticky="e")
+        ttk.Label(inner_text, text="不透明度：").grid(row=2, column=3, padx=(15,0), pady=2, sticky="e")
         ttk.Spinbox(inner_text, from_=0.0, to=1.0, increment=0.1, textvariable=self.opacity_var, width=4).grid(row=2, column=4, padx=0, pady=2, sticky="w")
         self.opacity_var.trace_add('write', self.save_config)
 
-        ttk.Label(inner_text, text="旋转：").grid(row=3, column=0, padx=0, pady=2, sticky="e")
+        ttk.Label(inner_text, text="旋转°：").grid(row=3, column=0, padx=0, pady=2, sticky="e")
         ttk.Spinbox(inner_text, from_=-360, to=360, increment=1, textvariable=self.rotation_var, width=6).grid(row=3, column=1, padx=(0,5), pady=2, sticky="w")
         self.rotation_var.trace_add('write', self.save_config)
 

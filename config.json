@@ -4,21 +4,15 @@
   "x": 17.0,
   "y": 10.0,
   "suffix": "_2",
-  "font": "Helvetica",
+  "font": "Helvetica-Bold",
   "unit": "点",
-  "color": "#000000",
+  "color": "#008000",
   "opacity": 1.0,
   "bold": true,
   "italic": true,
   "strike": false,
   "align": "左对齐",
-  "rotation": 0,
+  "rotation": 90,
   "page_range": "1",
-  "extra_positions": "",
-  "update_url": "",
-  "auto_check_update": false,
-  "recent_dirs": [
-    "C:/Users/ASUS/AppData/Roaming/ziniaobrowserdatas/ziniao browser/赢未来--沃尔玛 12/产品标签/260716"
-  ],
-  "last_open_dir": "C:/Users/ASUS/AppData/Roaming/ziniaobrowserdatas/ziniao browser/赢未来--沃尔玛 12/产品标签/260716"
+  "extra_positions": "30,30"
 }

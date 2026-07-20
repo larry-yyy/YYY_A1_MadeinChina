@@ -21,10 +21,6 @@ DEFAULT_CONFIG = {
     "rotation": 0,
     "page_range": "1",
     "extra_positions": "",
-    "update_url": "",
-    "auto_check_update": False,
-    "recent_dirs": [],
-    "last_open_dir": None,
 }
 
 

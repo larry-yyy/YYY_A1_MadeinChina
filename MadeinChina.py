@@ -25,7 +25,7 @@ if __name__ == "__main__":
     root.tk.call('tk', 'scaling', scale)
 
     win_w_logical = 650
-    win_h_logical = 800
+    win_h_logical = 700
     screen_w = root.winfo_screenwidth() / scale
     screen_h = root.winfo_screenheight() / scale
     pos_x = int((screen_w - win_w_logical) // 2)
