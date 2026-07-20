@@ -102,6 +102,36 @@ def create_overlay_pdf_bytes(
     strike,
     rotation,
 ):
+    return create_multi_overlay_pdf_bytes(
+        page_width,
+        page_height,
+        text,
+        font_name,
+        font_size,
+        color,
+        opacity,
+        [
+            {
+                "x": x,
+                "y": y,
+                "align": align,
+                "rotation": rotation,
+                "strike": strike,
+            }
+        ],
+    )
+
+
+def create_multi_overlay_pdf_bytes(
+    page_width,
+    page_height,
+    text,
+    font_name,
+    font_size,
+    color,
+    opacity,
+    label_specs,
+):
     packet = BytesIO()
     c = canvas.Canvas(packet, pagesize=(page_width, page_height))
     c.setFont(font_name, font_size)
@@ -110,36 +140,43 @@ def create_overlay_pdf_bytes(
 
     lines = text.replace('\r\n', '\n').splitlines() or ['']
     line_height = font_size * 1.2
-    rotation = rotation % 360
 
-    c.saveState()
-    c.translate(x, y)
-    if rotation:
-        c.rotate(rotation)
+    for spec in label_specs:
+        x = spec.get("x", 0)
+        y = spec.get("y", 0)
+        align = spec.get("align", "左对齐")
+        rotation = spec.get("rotation", 0) % 360
+        strike = spec.get("strike", False)
 
-    for index, line in enumerate(lines):
-        line_y = -index * line_height
-        width = c.stringWidth(line, font_name, font_size)
-        if align == "居中":
-            c.drawCentredString(0, line_y, line)
-            if strike:
-                c.setStrokeColor(colors.HexColor(color))
-                c.setLineWidth(max(0.5, font_size / 15))
-                c.line(-width / 2, line_y + font_size * 0.3, width / 2, line_y + font_size * 0.3)
-        elif align == "右对齐":
-            c.drawRightString(0, line_y, line)
-            if strike:
-                c.setStrokeColor(colors.HexColor(color))
-                c.setLineWidth(max(0.5, font_size / 15))
-                c.line(-width, line_y + font_size * 0.3, 0, line_y + font_size * 0.3)
-        else:
-            c.drawString(0, line_y, line)
-            if strike:
-                c.setStrokeColor(colors.HexColor(color))
-                c.setLineWidth(max(0.5, font_size / 15))
-                c.line(0, line_y + font_size * 0.3, width, line_y + font_size * 0.3)
+        c.saveState()
+        c.translate(x, y)
+        if rotation:
+            c.rotate(rotation)
 
-    c.restoreState()
+        for index, line in enumerate(lines):
+            line_y = -index * line_height
+            width = c.stringWidth(line, font_name, font_size)
+            if align == "居中":
+                c.drawCentredString(0, line_y, line)
+                if strike:
+                    c.setStrokeColor(colors.HexColor(color))
+                    c.setLineWidth(max(0.5, font_size / 15))
+                    c.line(-width / 2, line_y + font_size * 0.3, width / 2, line_y + font_size * 0.3)
+            elif align == "右对齐":
+                c.drawRightString(0, line_y, line)
+                if strike:
+                    c.setStrokeColor(colors.HexColor(color))
+                    c.setLineWidth(max(0.5, font_size / 15))
+                    c.line(-width, line_y + font_size * 0.3, 0, line_y + font_size * 0.3)
+            else:
+                c.drawString(0, line_y, line)
+                if strike:
+                    c.setStrokeColor(colors.HexColor(color))
+                    c.setLineWidth(max(0.5, font_size / 15))
+                    c.line(0, line_y + font_size * 0.3, width, line_y + font_size * 0.3)
+
+        c.restoreState()
+
     c.save()
     packet.seek(0)
     return packet
@@ -149,16 +186,13 @@ def add_text_to_pdf(
     input_pdf_path,
     output_pdf_path,
     text,
-    x,
-    y,
+    label_specs,
     font_size,
     font_name,
     page_range,
     color,
     opacity,
-    align,
     strike,
-    rotation,
 ):
     with open(input_pdf_path, "rb") as f:
         existing_pdf = PdfReader(f)
@@ -171,23 +205,19 @@ def add_text_to_pdf(
             if page_index in pages_to_modify:
                 page_width = float(page.mediabox.width)
                 page_height = float(page.mediabox.height)
-                key = (page_width, page_height)
+                key = (page_width, page_height, tuple((spec.get('x', 0), spec.get('y', 0), spec.get('align', '左对齐'), spec.get('rotation', 0), spec.get('strike', False)) for spec in label_specs))
                 overlay_reader = overlay_cache.get(key)
                 if overlay_reader is None:
                     overlay_reader = PdfReader(
-                        create_overlay_pdf_bytes(
+                        create_multi_overlay_pdf_bytes(
                             page_width,
                             page_height,
                             text,
-                            x,
-                            y,
                             font_name,
                             font_size,
                             color,
                             opacity,
-                            align,
-                            strike,
-                            rotation,
+                            label_specs,
                         )
                     )
                     overlay_cache[key] = overlay_reader

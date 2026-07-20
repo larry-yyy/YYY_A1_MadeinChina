@@ -2,6 +2,8 @@ import os
 import sys
 import ctypes
 from ctypes import wintypes
+import json
+import urllib.request
 import tempfile
 import webbrowser
 import tkinter as tk
@@ -14,9 +16,11 @@ from pdf_utils import (
     resolve_font_name,
     parse_page_token,
     parse_page_range,
-    create_overlay_pdf_bytes,
+    create_multi_overlay_pdf_bytes,
     add_text_to_pdf,
 )
+
+VERSION = "1.4"
 
 
 class PDFLabelApp:
@@ -42,6 +46,9 @@ class PDFLabelApp:
         self.align_var = tk.StringVar(value="左对齐")
         self.rotation_var = tk.IntVar(value=0)
         self.page_range_var = tk.StringVar(value="1")
+        self.extra_positions_text = ""
+        self.update_url_var = tk.StringVar(value="")
+        self.auto_check_var = tk.BooleanVar(value=False)
         self.recent_dir_var = tk.StringVar(value="")
         self.recent_dirs = []
         self.last_open_dir = None
@@ -54,6 +61,8 @@ class PDFLabelApp:
         self.load_config()
         self.create_widgets()
         self.enable_drag_and_drop()
+        if self.auto_check_var.get():
+            self.root.after(500, lambda: self.check_for_updates(show_result=False, suppress_latest=True))
 
     def load_config(self):
         config = load_config()
@@ -72,6 +81,9 @@ class PDFLabelApp:
         self.align_var.set(config.get("align", "左对齐"))
         self.rotation_var.set(config.get("rotation", 0))
         self.page_range_var.set(config.get("page_range", "1"))
+        self.extra_positions_text = config.get("extra_positions", "")
+        self.update_url_var.set(config.get("update_url", ""))
+        self.auto_check_var.set(config.get("auto_check_update", False))
         self.recent_dirs = config.get("recent_dirs", []) or []
         self.last_open_dir = config.get("last_open_dir")
         if self.recent_dirs:
@@ -94,6 +106,9 @@ class PDFLabelApp:
             "align": self.align_var.get(),
             "rotation": self.rotation_var.get(),
             "page_range": self.page_range_var.get(),
+            "extra_positions": self.get_extra_positions_text(),
+            "update_url": self.update_url_var.get(),
+            "auto_check_update": self.auto_check_var.get(),
             "recent_dirs": self.recent_dirs,
             "last_open_dir": self.last_open_dir,
         }
@@ -116,6 +131,69 @@ class PDFLabelApp:
         if self.text_widget.edit_modified():
             self.save_config()
             self.text_widget.edit_modified(False)
+
+    def on_extra_positions_modified(self, event=None):
+        if not hasattr(self, 'extra_positions_widget') or not self.extra_positions_widget:
+            return
+        if self.extra_positions_widget.edit_modified():
+            self.save_config()
+            self.extra_positions_widget.edit_modified(False)
+
+    def get_extra_positions_text(self):
+        if hasattr(self, 'extra_positions_widget') and self.extra_positions_widget:
+            return self.extra_positions_widget.get("1.0", "end").strip()
+        return self.extra_positions_text
+
+    def get_label_specs(self):
+        specs = []
+        primary = {
+            "x": self.x_pos.get(),
+            "y": self.y_pos.get(),
+            "unit": self.unit_var.get(),
+            "align": self.align_var.get(),
+            "rotation": self.rotation_var.get(),
+        }
+        specs.append(self.convert_position_spec(primary))
+        for line in self.get_extra_positions_text().splitlines():
+            parsed = self.parse_position_line(line)
+            if parsed:
+                specs.append(self.convert_position_spec(parsed))
+        return specs
+
+    def parse_position_line(self, line):
+        parts = [item.strip() for item in line.split(',') if item.strip()]
+        if len(parts) < 2:
+            return None
+        try:
+            x = float(parts[0])
+            y = float(parts[1])
+        except ValueError:
+            return None
+        align = self.align_var.get()
+        rotation = self.rotation_var.get()
+        if len(parts) >= 3:
+            align = parts[2]
+        if len(parts) >= 4:
+            try:
+                rotation = int(parts[3])
+            except ValueError:
+                pass
+        return {
+            "x": x,
+            "y": y,
+            "unit": self.unit_var.get(),
+            "align": align,
+            "rotation": rotation,
+        }
+
+    def convert_position_spec(self, spec):
+        x_pt, y_pt = self.convert_to_points(spec["x"], spec["y"], spec.get("unit", "点"))
+        return {
+            "x": x_pt,
+            "y": y_pt,
+            "align": spec.get("align", "左对齐"),
+            "rotation": spec.get("rotation", 0),
+        }
 
     def add_files(self, files):
         added = False
@@ -240,6 +318,58 @@ class PDFLabelApp:
             self.output_entry.config(state="readonly")
             self.status_label.config(text=f"输出目录：{dir_path}", foreground="green")
 
+    def compare_versions(self, current_version, latest_version):
+        def normalize(version):
+            parts = []
+            for part in str(version).replace('-', '.').split('.'):
+                if part.isdigit():
+                    parts.append(int(part))
+                else:
+                    parts.append(part)
+            return parts
+        return normalize(latest_version) > normalize(current_version)
+
+    def check_for_updates(self, show_result=True, suppress_latest=False):
+        url = self.update_url_var.get().strip()
+        if not url:
+            if show_result:
+                messagebox.showinfo("更新检查", "未配置更新地址")
+            return False
+
+        try:
+            request = urllib.request.Request(url, headers={"User-Agent": "PDFLabelApp"})
+            with urllib.request.urlopen(request, timeout=10) as response:
+                content = response.read().decode("utf-8").strip()
+
+            latest_version = content
+            latest_url = url
+            try:
+                data = json.loads(content)
+                latest_version = data.get("version", latest_version)
+                latest_url = data.get("url", latest_url)
+            except Exception:
+                pass
+
+            latest_version = str(latest_version).strip()
+            if not latest_version:
+                raise ValueError("未能从更新地址获取版本信息")
+
+            if self.compare_versions(VERSION, latest_version):
+                if messagebox.askyesno(
+                    "发现更新",
+                    f"检测到新版本：{latest_version}\n当前版本：{VERSION}\n是否打开更新地址？"
+                ):
+                    webbrowser.open(latest_url)
+                return True
+
+            if show_result and not suppress_latest:
+                messagebox.showinfo("已是最新", f"当前版本 {VERSION} 已是最新")
+            return False
+        except Exception as e:
+            if show_result:
+                messagebox.showerror("更新检查失败", f"检查更新失败：\n{str(e)}")
+            return False
+
     def on_coord_changed(self, *args):
         self.save_config()
         self.update_coord_hint()
@@ -301,19 +431,15 @@ class PDFLabelApp:
                 page_width = float(first_page.mediabox.width)
                 page_height = float(first_page.mediabox.height)
 
-                overlay_bytes = create_overlay_pdf_bytes(
+                overlay_bytes = create_multi_overlay_pdf_bytes(
                     page_width,
                     page_height,
                     self.get_text_content(),
-                    x_pt,
-                    y_pt,
                     resolve_font_name(self.font_var.get(), self.bold_var.get(), self.italic_var.get()),
                     self.font_size.get(),
                     self.color_var.get(),
                     self.opacity_var.get(),
-                    self.align_var.get(),
-                    self.strike_var.get(),
-                    self.rotation_var.get(),
+                    self.get_label_specs(),
                 )
                 overlay_reader = PdfReader(overlay_bytes)
                 text_page = overlay_reader.pages[0]
@@ -388,16 +514,13 @@ class PDFLabelApp:
                     self.selected_files[0],
                     output_path,
                     text,
-                    x_pt,
-                    y_pt,
+                    self.get_label_specs(),
                     self.font_size.get(),
-                    self.font_var.get(),
+                    resolve_font_name(self.font_var.get(), self.bold_var.get(), self.italic_var.get()),
                     self.page_range_var.get(),
                     self.color_var.get(),
                     self.opacity_var.get(),
-                    self.align_var.get(),
                     self.strike_var.get(),
-                    self.rotation_var.get(),
                 )
                 messagebox.showinfo("完成", f"处理成功！\n保存至：{output_path}")
                 self.status_label.config(text=f"成功生成：{os.path.basename(output_path)}", foreground="green")
@@ -449,16 +572,13 @@ class PDFLabelApp:
                     input_file,
                     output_path,
                     text,
-                    x_pt,
-                    y_pt,
+                    self.get_label_specs(),
                     self.font_size.get(),
-                    self.font_var.get(),
+                    resolve_font_name(self.font_var.get(), self.bold_var.get(), self.italic_var.get()),
                     self.page_range_var.get(),
                     self.color_var.get(),
                     self.opacity_var.get(),
-                    self.align_var.get(),
                     self.strike_var.get(),
-                    self.rotation_var.get(),
                 )
                 success += 1
                 self.progress_var.set(idx / total * 100)
@@ -584,6 +704,16 @@ class PDFLabelApp:
         ttk.Label(file_frame, text="示例：1,3-5,first,last").grid(row=f_row, column=2, columnspan=2, sticky="w")
         f_row += 1
 
+        ttk.Label(file_frame, text="更新地址：").grid(row=f_row, column=0, padx=5, pady=5, sticky="E")
+        ttk.Entry(file_frame, textvariable=self.update_url_var, width=36).grid(row=f_row, column=1, columnspan=2, padx=5, pady=5, sticky="w")
+        ttk.Button(file_frame, text="检查更新", command=self.check_for_updates).grid(row=f_row, column=3, padx=5, pady=5, sticky="w")
+        self.update_url_var.trace_add('write', self.save_config)
+        f_row += 1
+
+        ttk.Checkbutton(file_frame, text="启动时自动检查更新", variable=self.auto_check_var).grid(row=f_row, column=0, columnspan=2, padx=5, pady=5, sticky="w")
+        self.auto_check_var.trace_add('write', self.save_config)
+        f_row += 1
+
         ttk.Label(file_frame, text="最近打开目录：").grid(row=f_row, column=0, padx=5, pady=5, sticky="E")
         self.recent_combo = ttk.Combobox(file_frame, textvariable=self.recent_dir_var,
                                          values=self.recent_dirs, width=28, state="readonly")
@@ -662,6 +792,15 @@ class PDFLabelApp:
                                                                 padx=5, pady=(2, 0))
         self.hint_label = ttk.Label(inner_coord, text="请添加 PDF 文件", foreground="blue", font=("TkDefaultFont", 8))
         self.hint_label.grid(row=3, column=0, columnspan=6, padx=5, pady=(2, 0))
+
+        ttk.Label(inner_coord, text="附加标签位置：").grid(row=4, column=0, padx=0, pady=2, sticky="ne")
+        self.extra_positions_widget = tk.Text(inner_coord, width=45, height=3, wrap=tk.WORD)
+        self.extra_positions_widget.grid(row=4, column=1, columnspan=5, padx=(0,5), pady=2, sticky="w")
+        self.extra_positions_widget.insert("1.0", self.extra_positions_text)
+        self.extra_positions_widget.bind("<<Modified>>", self.on_extra_positions_modified)
+        ttk.Label(inner_coord, text="每行格式：x,y[,对齐,旋转]，例如 20,20 或 560,820,右对齐,0",
+                    foreground="grey", font=("TkDefaultFont", 8)).grid(row=5, column=0, columnspan=6,
+                                                                padx=5, pady=(2, 0))
 
         coord_frame.columnconfigure(0, weight=1)
 
