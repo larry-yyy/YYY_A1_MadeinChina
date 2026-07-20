@@ -4,7 +4,7 @@
 """PDF 英文标签添加工具启动入口"""
 
 import ctypes
-import tkinter as tk
+from tkinterdnd2 import Tk
 
 from app import PDFLabelApp
 
@@ -15,7 +15,7 @@ if __name__ == "__main__":
     except Exception:
         pass
 
-    root = tk.Tk()
+    root = Tk()
     root.withdraw()
 
     app = PDFLabelApp(root)
@@ -25,11 +25,12 @@ if __name__ == "__main__":
     root.tk.call('tk', 'scaling', scale)
 
     win_w_logical = 650
-    win_h_logical = 700
+    win_h_logical = 650
     screen_w = root.winfo_screenwidth() / scale
     screen_h = root.winfo_screenheight() / scale
     pos_x = int((screen_w - win_w_logical) // 2)
     pos_y = int((screen_h - win_h_logical) // 2)
     root.geometry(f"{win_w_logical}x{win_h_logical}+{pos_x}+{pos_y}")
     root.deiconify()
+    root.update_idletasks()
     root.mainloop()

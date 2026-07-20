@@ -1,11 +1,10 @@
 import os
-import sys
-import ctypes
-from ctypes import wintypes
+import re
 import tempfile
 import webbrowser
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk, colorchooser
+from tkinterdnd2 import DND_FILES
 from PyPDF2 import PdfReader, PdfWriter
 
 from config_utils import load_config, save_config
@@ -41,7 +40,6 @@ class PDFLabelApp:
         self.align_var = tk.StringVar(value="左对齐")
         self.rotation_var = tk.IntVar(value=0)
         self.page_range_var = tk.StringVar(value="1")
-        self.extra_positions_text = ""
         self.progress_var = tk.DoubleVar(value=0.0)
 
         self.page_width = None
@@ -50,7 +48,10 @@ class PDFLabelApp:
 
         self.load_config()
         self.create_widgets()
-        self.enable_drag_and_drop()
+        self.root.protocol("WM_DELETE_WINDOW", self.on_close)
+
+    def on_close(self):
+        self.root.destroy()
 
     def load_config(self):
         config = load_config()
@@ -69,7 +70,6 @@ class PDFLabelApp:
         self.align_var.set(config.get("align", "左对齐"))
         self.rotation_var.set(config.get("rotation", 0))
         self.page_range_var.set(config.get("page_range", "1"))
-        self.extra_positions_text = config.get("extra_positions", "")
 
     def save_config(self, *args):
         config = {
@@ -88,7 +88,6 @@ class PDFLabelApp:
             "align": self.align_var.get(),
             "rotation": self.rotation_var.get(),
             "page_range": self.page_range_var.get(),
-            "extra_positions": self.get_extra_positions_text(),
         }
         save_config(config)
 
@@ -115,18 +114,6 @@ class PDFLabelApp:
             self.save_config()
             self.text_widget.edit_modified(False)
 
-    def on_extra_positions_modified(self, event=None):
-        if not hasattr(self, 'extra_positions_widget') or not self.extra_positions_widget:
-            return
-        if self.extra_positions_widget.edit_modified():
-            self.save_config()
-            self.extra_positions_widget.edit_modified(False)
-
-    def get_extra_positions_text(self):
-        if hasattr(self, 'extra_positions_widget') and self.extra_positions_widget:
-            return self.extra_positions_widget.get("1.0", "end").strip()
-        return self.extra_positions_text
-
     def get_label_specs(self):
         specs = []
         primary = {
@@ -137,37 +124,7 @@ class PDFLabelApp:
             "rotation": self.rotation_var.get(),
         }
         specs.append(self.convert_position_spec(primary))
-        for line in self.get_extra_positions_text().splitlines():
-            parsed = self.parse_position_line(line)
-            if parsed:
-                specs.append(self.convert_position_spec(parsed))
         return specs
-
-    def parse_position_line(self, line):
-        parts = [item.strip() for item in line.split(',') if item.strip()]
-        if len(parts) < 2:
-            return None
-        try:
-            x = float(parts[0])
-            y = float(parts[1])
-        except ValueError:
-            return None
-        align = self.align_var.get()
-        rotation = self.rotation_var.get()
-        if len(parts) >= 3:
-            align = parts[2]
-        if len(parts) >= 4:
-            try:
-                rotation = int(parts[3])
-            except ValueError:
-                pass
-        return {
-            "x": x,
-            "y": y,
-            "unit": self.unit_var.get(),
-            "align": align,
-            "rotation": rotation,
-        }
 
     def convert_position_spec(self, spec):
         x_pt, y_pt = self.convert_to_points(spec["x"], spec["y"], spec.get("unit", "点"))
@@ -193,6 +150,55 @@ class PDFLabelApp:
                 self.status_label.config(text=f"已添加 {len(self.selected_files)} 个 PDF 文件", foreground="green")
             except Exception:
                 pass
+
+    def enable_drag_and_drop(self):
+        try:
+            self.listbox.drop_target_register(DND_FILES)
+            self.listbox.dnd_bind('<<Drop>>', self.on_drop_files)
+            if hasattr(self, 'status_label'):
+                self.status_label.config(text="拖拽加载已启用", foreground="green")
+        except Exception as e:
+            if hasattr(self, 'status_label'):
+                self.status_label.config(text="拖拽未启用，请使用浏览按钮加载", foreground="orange")
+            print(f"拖拽初始化错误: {e}")
+
+    def on_drop_files(self, event):
+        files = self.parse_drop_files(event.data)
+        self.add_files(files)
+        return 'break'
+
+    def parse_drop_files(self, data):
+        if not data:
+            return []
+        
+        # 使用 Tkinter 内置方法解析 Tcl 列表（可正确处理花括号、引号、空格）
+        try:
+            files = self.root.tk.splitlist(data)
+        except Exception:
+            # 极少数情况回退到按空白分割
+            files = data.split()
+        
+        result = []
+        for f in files:
+            f = f.strip()
+            # 去掉可能的外层花括号或引号
+            if (f.startswith('{') and f.endswith('}')) or (f.startswith('"') and f.endswith('"')):
+                f = f[1:-1]
+            
+            # 处理 file:// 协议
+            if f.startswith('file:///'):
+                f = f[8:]  # 去掉 'file:///'
+            elif f.startswith('file://'):
+                f = f[7:]  # 去掉 'file://'
+            
+            # 归一化路径（统一斜杠方向）
+            f = os.path.normpath(f)
+            
+            # 验证是否为 PDF 文件
+            if f and os.path.isfile(f) and f.lower().endswith('.pdf'):
+                result.append(f)
+        
+        return result
 
 
     def browse_files(self):
@@ -504,56 +510,6 @@ class PDFLabelApp:
         else:
             self.status_label.config(text=f"完成，成功 {success}，失败 {fail}", foreground="orange")
 
-    def enable_drag_and_drop(self):
-        if sys.platform != 'win32':
-            return
-        try:
-            hwnd = self.root.winfo_id()
-            user32 = ctypes.windll.user32
-            shell32 = ctypes.windll.shell32
-            shell32.DragAcceptFiles(hwnd, True)
-
-            WNDPROC = ctypes.WINFUNCTYPE(wintypes.LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
-            user32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
-            user32.GetWindowLongPtrW.restype = ctypes.c_void_p
-            user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
-            user32.SetWindowLongPtrW.restype = ctypes.c_void_p
-            user32.CallWindowProcW.argtypes = [ctypes.c_void_p, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
-            user32.CallWindowProcW.restype = wintypes.LRESULT
-            shell32.DragQueryFileW.argtypes = [wintypes.HANDLE, wintypes.UINT, wintypes.LPWSTR, ctypes.c_uint]
-            shell32.DragQueryFileW.restype = wintypes.UINT
-            shell32.DragFinish.argtypes = [wintypes.HANDLE]
-            shell32.DragFinish.restype = None
-
-            self._old_wndproc = user32.GetWindowLongPtrW(hwnd, -4)
-            self._wndproc = WNDPROC(lambda hwnd, msg, wparam, lparam: self._window_proc(hwnd, msg, wparam, lparam))
-            user32.SetWindowLongPtrW(hwnd, -4, self._wndproc)
-            self._user32 = user32
-            self._shell32 = shell32
-        except Exception:
-            pass
-
-    def _window_proc(self, hwnd, msg, wparam, lparam):
-        WM_DROPFILES = 0x0233
-        if msg == WM_DROPFILES:
-            try:
-                hDrop = wparam
-                count = self._shell32.DragQueryFileW(hDrop, 0xFFFFFFFF, None, 0)
-                files = []
-                for i in range(count):
-                    length = self._shell32.DragQueryFileW(hDrop, i, None, 0)
-                    buffer = ctypes.create_unicode_buffer(length + 1)
-                    self._shell32.DragQueryFileW(hDrop, i, buffer, length + 1)
-                    files.append(buffer.value)
-                self._shell32.DragFinish(hDrop)
-                self.add_files(files)
-            except Exception:
-                pass
-            return 0
-        if getattr(self, '_old_wndproc', None):
-            return self._user32.CallWindowProcW(self._old_wndproc, hwnd, msg, wparam, lparam)
-        return 0
-
     def create_widgets(self):
         padx_left = 20
         padx_right = 20
@@ -581,6 +537,11 @@ class PDFLabelApp:
         self.listbox.config(yscrollcommand=scrollbar.set)
         self.listbox.bind("<Delete>", self.remove_selected)
         self.listbox.bind("<BackSpace>", self.remove_selected)
+        try:
+            self.listbox.drop_target_register(DND_FILES)
+            self.listbox.dnd_bind('<<Drop>>', self.on_drop_files)
+        except Exception:
+            pass
         f_row += 1
 
         ttk.Label(file_frame, text="输出文件后缀：").grid(row=f_row, column=0, padx=5, pady=10, sticky="E")
@@ -654,43 +615,40 @@ class PDFLabelApp:
 
         coord_frame = ttk.LabelFrame(self.root, text="文本坐标设置", padding=(5, 5, 5, 5))
         coord_frame.grid(row=2, column=0, columnspan=3, padx=(padx_left, padx_right), pady=pady_default, sticky="we")
+        coord_frame.columnconfigure(0, weight=1)
+        coord_frame.columnconfigure(1, weight=0)
+        coord_frame.columnconfigure(2, weight=1)
         inner_coord = ttk.Frame(coord_frame)
-        inner_coord.grid(row=0, column=0, padx=5, pady=5)
+        inner_coord.grid(row=0, column=1, padx=5, pady=5)
         ttk.Label(inner_coord, text="X 坐标：").grid(row=0, column=0, padx=0, pady=2, sticky="e")
-        ttk.Entry(inner_coord, textvariable=self.x_pos, width=5).grid(row=0, column=1, padx=(0,5), pady=2, sticky="w")
-        ttk.Label(inner_coord, text="Y 坐标：").grid(row=0, column=2, padx=(15,0), pady=2, sticky="e")
-        ttk.Entry(inner_coord, textvariable=self.y_pos, width=5).grid(row=0, column=3, padx=(0,5), pady=2, sticky="w")
+        ttk.Entry(inner_coord, textvariable=self.x_pos, width=6).grid(row=0, column=1, padx=(0,10), pady=2, sticky="w")
+        ttk.Label(inner_coord, text="Y 坐标：").grid(row=0, column=2, padx=0, pady=2, sticky="e")
+        ttk.Entry(inner_coord, textvariable=self.y_pos, width=6).grid(row=0, column=3, padx=(0,10), pady=2, sticky="w")
         unit_options = ["点", "百分比", "毫米", "厘米"]
-        ttk.Label(inner_coord, text="单位：").grid(row=0, column=4, padx=(15,0), pady=2, sticky="e")
+        ttk.Label(inner_coord, text="单位：").grid(row=0, column=4, padx=0, pady=2, sticky="e")
         ttk.Combobox(inner_coord, textvariable=self.unit_var, values=unit_options,
                         width=6, state="readonly").grid(row=0, column=5, padx=0, pady=2, sticky="w")
 
         ttk.Label(inner_coord, text="对齐：").grid(row=1, column=0, padx=0, pady=2, sticky="e")
         align_options = ["左对齐", "居中", "右对齐"]
         ttk.Combobox(inner_coord, textvariable=self.align_var, values=align_options,
-                        width=8, state="readonly").grid(row=1, column=1, padx=(0,5), pady=2, sticky="w")
-        self.align_var.trace_add('write', self.save_config)
+                        width=8, state="readonly").grid(row=1, column=1, padx=(0,10), pady=2, sticky="w")
 
+        self.align_var.trace_add('write', self.save_config)
         self.x_pos.trace_add('write', self.on_coord_changed)
         self.y_pos.trace_add('write', self.on_coord_changed)
         self.unit_var.trace_add('write', self.on_coord_changed)
 
-        ttk.Label(inner_coord, text="（原点在左下角，72 点 = 1 英寸）",
-                    foreground="grey", font=("TkDefaultFont", 8)).grid(row=2, column=0, columnspan=6,
-                                                                padx=5, pady=(2, 0))
-        self.hint_label = ttk.Label(inner_coord, text="请添加 PDF 文件", foreground="blue", font=("TkDefaultFont", 8))
-        self.hint_label.grid(row=3, column=0, columnspan=6, padx=5, pady=(2, 0))
+        ttk.Label(inner_coord, text="坐标说明：一点等于 1/72 英寸", foreground="grey", font=("TkDefaultFont", 8)).grid(
+            row=2, column=0, columnspan=6, padx=5, pady=(8, 0), sticky="w")
+        self.hint_label = ttk.Label(inner_coord,
+                                    text="请添加 PDF 文件以获取页面尺寸，然后根据提示调整坐标。",
+                                    foreground="grey",
+                                    font=("TkDefaultFont", 8),
+                                    wraplength=520,
+                                    justify="center")
+        self.hint_label.grid(row=3, column=0, columnspan=6, padx=5, pady=(2, 0), sticky="we")
 
-        ttk.Label(inner_coord, text="附加标签位置：").grid(row=4, column=0, padx=0, pady=2, sticky="ne")
-        self.extra_positions_widget = tk.Text(inner_coord, width=45, height=3, wrap=tk.WORD)
-        self.extra_positions_widget.grid(row=4, column=1, columnspan=5, padx=(0,5), pady=2, sticky="w")
-        self.extra_positions_widget.insert("1.0", self.extra_positions_text)
-        self.extra_positions_widget.bind("<<Modified>>", self.on_extra_positions_modified)
-        ttk.Label(inner_coord, text="每行格式：x,y[,对齐,旋转]，例如 20,20 或 560,820,右对齐,0",
-                    foreground="grey", font=("TkDefaultFont", 8)).grid(row=5, column=0, columnspan=6,
-                                                                padx=5, pady=(2, 0))
-
-        coord_frame.columnconfigure(0, weight=1)
 
         btn_frame = ttk.Frame(self.root)
         btn_frame.grid(row=3, column=0, columnspan=3, pady=10)
@@ -704,29 +662,3 @@ class PDFLabelApp:
         self.status_label.grid(row=5, column=0, columnspan=3, pady=(0, 10))
 
         self.root.columnconfigure(1, weight=1)
-
-
-if __name__ == "__main__":
-    try:
-        ctypes.windll.shcore.SetProcessDpiAwareness(1)
-    except Exception:
-        pass
-
-    root = tk.Tk()
-    root.withdraw()
-
-    app = PDFLabelApp(root)
-
-    dpi = root.winfo_fpixels('1i')
-    scale = dpi / 96.0
-    root.tk.call('tk', 'scaling', scale)
-
-    win_w_logical = 650
-    win_h_logical = 550
-    screen_w = root.winfo_screenwidth() / scale
-    screen_h = root.winfo_screenheight() / scale
-    pos_x = int((screen_w - win_w_logical) // 2)
-    pos_y = int((screen_h - win_h_logical) // 2)
-    root.geometry(f"{win_w_logical}x{win_h_logical}+{pos_x}+{pos_y}")
-    root.deiconify()
-    root.mainloop()

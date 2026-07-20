@@ -1,5 +1,5 @@
 {
-  "text": "Made \nin China",
+  "text": "Made in China",
   "font_size": 8,
   "x": 17.0,
   "y": 10.0,
@@ -12,7 +12,7 @@
   "italic": true,
   "strike": false,
   "align": "左对齐",
-  "rotation": 90,
-  "page_range": "1",
-  "extra_positions": "30,30"
+  "rotation": 0,
+  "page_range": "3-5",
+  "extra_positions": ""
 }
