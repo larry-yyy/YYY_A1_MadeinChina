@@ -23,7 +23,7 @@
 | **下载 exe** | Windows 10 / 11 | 到 [Releases](https://github.com/larry-yyy/YYY_A1_MadeinChina/releases/latest) 下载 `MadeinChina.exe`，双击运行，免装 Python |
 | 源码运行 | 任意平台 | `pip install -r requirements.txt`，然后 `python MadeinChina.py` |
 
-> exe 未做代码签名，若被 SmartScreen 拦截：**更多信息 → 仍要运行**。部分杀毒软件对 PyInstaller 打包的程序会误报，源码可自行审阅。
+> exe 未做代码签名，若被 SmartScreen 拦截：**更多信息 → 仍要运行**。部分杀毒软件会把 PyInstaller 打包的程序误报为病毒，处理办法见下方「常见问题」。
 
 ## 🤔 为什么不直接用截图贴字
 
@@ -199,13 +199,25 @@ PDF 页面原点在左下角：
 
 与程序同目录的 `config.json`，保存文字、字号、坐标、单位、字体和样式。删除后恢复默认值。
 
+### 运行 exe 提示“Windows 已保护你的电脑”，或者被杀毒软件报毒？
+
+这不是程序有问题。exe 是用 PyInstaller 打包的，**没有购买代码签名证书**，Windows 不认识发布者；杀软也普遍把“单文件自解压”当成可疑行为。仓库里的源码只有 5 个 `.py` 文件，可以自己逐行看。
+
+三种处理办法：
+
+1. **SmartScreen 拦截**：点“更多信息” → “仍要运行”
+2. **杀软报毒**：把 exe 加入信任区 / 排除项，或者直接走第 3 条
+3. **想彻底避开**：`pip install -r requirements.txt` 后运行 `python MadeinChina.py`，功能和 exe 完全一致
+
+> 提醒：通过网盘、聊天工具转发 exe 会带上“来自网络”的标记，被拦截的概率更高。发给同事时，让对方自己从 Releases 页面下载，或自己在公司内网共享目录里放一份。
+
 ---
 
 # ⚠️ 已知限制
 
 - **仅支持 PDF 标准字体**：不内置中文、日文字体，需要时自行嵌入
 - **macOS / Linux 未实测**：`tkinterdnd2` 在 macOS 上拖拽大概率不可用，可改用“浏览...”按钮；打包的 exe 仅适用于 Windows
-- **exe 未签名**：首次运行可能触发 SmartScreen 或杀软误报
+- **exe 未签名**：首次运行可能触发 SmartScreen 或杀软误报，属正常现象，处理办法见「常见问题」；从源码运行可完全避开
 
 ---
 
