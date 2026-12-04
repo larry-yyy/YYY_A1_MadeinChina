@@ -12,7 +12,8 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/before-after.png" width="900" alt="加标签前后对比">
+  <b>原始标签 PDF</b> &nbsp;→&nbsp; <b>叠加 Made in China 后</b><br>
+  <img src="docs/screenshots/before-after.png" width="880" alt="加标签前后对比">
 </p>
 
 ## ⚡ 下载即用
