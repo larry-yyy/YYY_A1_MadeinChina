@@ -1,13 +1,30 @@
-upx.exe
-MadeinChina.ico
-ptint_lable_1.png
-改进建议.txt
-test.py
-公司用一键修改版.py
-__pycache__/app.cpython-312.pyc
-__pycache__/config_utils.cpython-312.pyc
-__pycache__/pdf_utils.cpython-312.pyc
+# ---- Python ----
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+
+# ---- 编辑器 ----
+.vscode/settings.json
+
+# ---- 本地配置 ----
 config.json
 config.py
+test.py
 
-__pycache__/MadeinChina.cpython-312.pyc
+# ---- 构建产物 ----
+build/
+dist/
+*.spec
+*.exe
+upx.exe
+MadeinChina.ico
+
+# ---- 本地测试素材（含真实客户信息，不提交）----
+test_2.pdf
+加标签前的图片.pdf
+加标签后的图片.pdf
+界面UI图.png
+ptint_lable_1.png
+改进建议.txt
+公司用一键修改版.py
